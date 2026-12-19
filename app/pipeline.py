@@ -28,10 +28,9 @@ def download_source(url, job_dir):
 
     options = {
         "outtmpl": str(job_dir / "source.%(ext)s"),
-        # Prefer a single combined stream: some YouTube videos do not expose
-        # separate video/audio formats to yt-dlp. Fall back to the best
-        # available format instead of failing on a strict format selector.
-        "format": "best",
+        # Prefer the best video (with audio when already combined) plus audio;
+        # fall back to a single combined stream when separate streams are absent.
+        "format": "bestvideo*+bestaudio/best",
         "merge_output_format": "mp4",
         "noplaylist": True,
         "quiet": True,
@@ -131,11 +130,11 @@ def transcribe_video(video, job_dir, client):
             )
 
         transcript_parts.append(
-            f"\n[Фрагмент примерно с {start_time} секунды]\n"
+            f"\\n[Фрагмент примерно с {start_time} секунды]\\n"
             f"{result.text}"
         )
 
-    return "\n".join(transcript_parts)
+    return "\\n".join(transcript_parts)
 
 
 def select_highlight(transcript, brief, client, campaign_text=""):
