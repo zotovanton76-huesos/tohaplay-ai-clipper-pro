@@ -7,9 +7,9 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
-from telegram import Update
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
-    Application, CommandHandler, MessageHandler, ContextTypes, filters,
+    Application, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters,
 )
 
 from .config import settings
@@ -19,7 +19,25 @@ from .prime_oracles import fetch_campaign, is_prime_oracles_campaign_url
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 USER_STATE = {}
-PROCESSING_SEMAPHORE = asyncio.Semaphore(3)
+WORKER_SEMAPHORES = {1: asyncio.Semaphore(1), 2: asyncio.Semaphore(1), 3: asyncio.Semaphore(1)}
+WORKER_QUEUED = {1: 0, 2: 0, 3: 0}
+WORKER_ACTIVE = {1: False, 2: False, 3: False}
+
+
+def worker_menu():
+    rows = []
+    for worker_id in (1, 2, 3):
+        if WORKER_ACTIVE[worker_id]:
+            status = "🔴 Работает"
+        elif WORKER_QUEUED[worker_id]:
+            status = f"🟡 В очереди: {WORKER_QUEUED[worker_id]}"
+        else:
+            status = "🟢 Свободен"
+        rows.append([InlineKeyboardButton(
+            f"Бот №{worker_id} — {status}", callback_data=f"worker:{worker_id}"
+        )])
+    rows.append([InlineKeyboardButton("🔄 Обновить статусы", callback_data="workers:refresh")])
+    return InlineKeyboardMarkup(rows)
 
 
 
@@ -76,27 +94,56 @@ def is_youtube_url(value: str) -> bool:
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    USER_STATE[update.effective_user.id] = {"step": "campaign"}
+    USER_STATE.pop(update.effective_user.id, None)
     await update.message.reply_text(
-        "🔥 TohaPlay AI Clipper PRO\n\n"
-        "Отправь одну ссылку на кампанию Prime Oracles. "
-        "Я прочитаю задание, найду YouTube-исходник в карточке, "
-        "если он там указан, и сам подготовлю ролик без отдельного описания."
+        "🔥 TohaPlay AI Clipper PRO\n\nВыбери обработчик для нового задания:",
+        reply_markup=worker_menu(),
     )
+
+
+async def show_workers(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "📊 Статус трёх обработчиков:",
+        reply_markup=worker_menu(),
+    )
+
+
+async def choose_worker(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    data = query.data or ""
+    if data == "workers:refresh":
+        await query.edit_message_text(
+            "📊 Статус трёх обработчиков:",
+            reply_markup=worker_menu(),
+        )
+        return
+    if data.startswith("worker:"):
+        worker_id = int(data.split(":", 1)[1])
+        if worker_id not in WORKER_SEMAPHORES:
+            return
+        USER_STATE[user_id] = {"step": "campaign", "worker_id": worker_id}
+        await query.edit_message_text(
+            f"✅ Выбран Бот №{worker_id}.\\n\\n"
+            "Теперь отправь ссылку на кампанию Prime Oracles. "
+            "Этот ролик будет закреплён за выбранным обработчиком."
+        )
 
 
 async def create_and_send(update, user_id, state):
     # Keep this exact state object so an older job cannot clear a newer session.
     job_state = state
+    worker_id = int(job_state.get("worker_id", 1))
+    WORKER_QUEUED[worker_id] += 1
     await update.message.reply_text(
-        "📥 Задание принято в очередь. Одновременно бот обрабатывает до 3 видео.\n"
-        "Если все три места заняты, твоё видео начнёт обрабатываться автоматически, "
-        "когда освободится место."
+        f"📥 Задание принято в очередь Бота №{worker_id}. "
+        "Его результат придёт в этот чат."
     )
-    asyncio.create_task(_process_and_send(update, user_id, job_state))
+    asyncio.create_task(_process_and_send(update, user_id, job_state, worker_id))
 
 
-async def _process_and_send(update, user_id, state):
+async def _process_and_send(update, user_id, state, worker_id):
     source_url = state["source_url"]
     campaign_text = state.get("campaign_text", "")
     brief = "Самостоятельно выполни требования кампании Prime Oracles. Не запрашивай у пользователя дополнительное описание. Выбери наиболее подходящий фрагмент исходника и подготовь вертикальный ролик."
@@ -104,7 +151,12 @@ async def _process_and_send(update, user_id, state):
     job_id = f"{user_id}_{uuid.uuid4().hex[:8]}"
 
     try:
-        async with PROCESSING_SEMAPHORE:
+        async with WORKER_SEMAPHORES[worker_id]:
+            WORKER_QUEUED[worker_id] = max(0, WORKER_QUEUED[worker_id] - 1)
+            WORKER_ACTIVE[worker_id] = True
+            await update.message.reply_text(
+                f"🤖 Бот №{worker_id} начал обработку твоего задания."
+            )
             await update.message.reply_text(
                 "🎬 Начинаю обработку по заданию Prime Oracles:\n"
                 "1. Скачиваю YouTube-видео.\n"
@@ -143,6 +195,8 @@ async def _process_and_send(update, user_id, state):
             f"❌ Не удалось создать ролик: {str(error)[:1200]}"
         )
     finally:
+        WORKER_ACTIVE[worker_id] = False
+        WORKER_QUEUED[worker_id] = max(0, WORKER_QUEUED[worker_id] - 1)
         for suffix in ("_telegram.mp4", "_telegram_small.mp4"):
             try:
                 (Path(settings.work_dir) / job_id).glob(f"*{suffix}")
@@ -226,7 +280,9 @@ def main():
         raise RuntimeError("Не задан TELEGRAM_BOT_TOKEN в Railway Variables.")
     application = Application.builder().token(settings.telegram_token).build()
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("bots", show_workers))
     application.add_handler(CommandHandler("cancel", cancel))
+    application.add_handler(CallbackQueryHandler(choose_worker, pattern=r"^(worker:[123]|workers:refresh)$"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     logger.info("TohaPlay AI Clipper PRO started")
     application.run_polling()
