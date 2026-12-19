@@ -152,6 +152,9 @@ def select_highlight(transcript, brief, client, campaign_text=""):
 Длительность ролика должна быть от 20 до 60 секунд.
 Время указывай в секундах от начала исходного видео.
 
+Условия кампании Prime Oracles (соблюдай их при выборе фрагмента; не выдумывай требования):
+{campaign_text[:12000]}
+
 Пожелания пользователя:
 {brief}
 
@@ -238,7 +241,8 @@ def create_clip(source_url, brief, job_id, campaign_text=""):
     selection = select_highlight(
         transcript,
         brief,
-        client
+        client,
+        campaign_text
     )
 
     output = job_dir / "final_short.mp4"
