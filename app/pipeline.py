@@ -5,6 +5,7 @@ import logging
 import shutil
 import subprocess
 import textwrap
+import wave
 from pathlib import Path
 
 import yt_dlp
@@ -144,7 +145,52 @@ def split_audio(audio, job_dir):
         str(chunks_dir / "chunk_%03d.wav")
     ])
 
-    return sorted(chunks_dir.glob("chunk_*.wav"))
+    return sorted(chunks_dir.glob("chunkdef format_clock(seconds):
+    seconds = max(0, int(seconds))
+    hours, remainder = divmod(seconds, 3600)
+    minutes, whole_seconds = divmod(remainder, 60)
+    if hours:
+        return f"{hours:02d}:{minutes:02d}:{whole_seconds:02d}"
+    return f"{minutes:02d}:{whole_seconds:02d}"
+
+
+def transcribe_audio_file(audio_path, client, offset_seconds=0):
+    with Path(audio_path).open("rb") as audio_file:
+        result = client.audio.transcriptions.create(
+            model="whisper-1",
+            response_format="verbose_json",
+            timestamp_granularities=["segment"],
+            file=audio_file
+        )
+
+    segments = []
+    for segment in (getattr(result, "segments", None) or []):
+        if isinstance(segment, dict):
+            segment_start = segment.get("start", 0)
+            segment_end = segment.get("end", 0)
+            segment_text = segment.get("text", "")
+        else:
+            segment_start = getattr(segment, "start", 0)
+            segment_end = getattr(segment, "end", 0)
+            segment_text = getattr(segment, "text", "")
+
+        text = str(segment_text).strip()
+        if not text:
+            continue
+        segments.append({
+            "start": float(segment_start) + offset_seconds,
+            "end": float(segment_end) + offset_seconds,
+            "text": text
+        })
+
+    segments.sort(key=lambda item: item["start"])
+    transcript = "\n".join(
+        f"[{format_clock(item['start'])}] {item['text']}"
+        for item in segments
+    )
+    if not transcript:
+        transcript = str(getattr(result, "text", "") or "")
+    return {"text": transcript, "segments": segments}
 
 
 def transcribe_video(video, job_dir, client):
@@ -155,40 +201,188 @@ def transcribe_video(video, job_dir, client):
     all_segments = []
 
     for index, chunk in enumerate(chunks):
-        start_time = index * 300
+        chunk_data = transcribe_audio_file(chunk, client, index * 300)
+        if chunk_data["text"]:
+            transcript_parts.append(chunk_data["text"])
+        all_segments.extend(chunk_data["segments"])
 
-        with chunk.open("rb") as audio_file:
-            result = client.audio.transcriptions.create(
-                model="whisper-1",
-                response_format="verbose_json",
-                timestamp_granularities=["segment"],
-                file=audio_file
-            )
-
-        transcript_parts.append(
-            f"\n[Фрагмент примерно с {start_time} секунды]\n"
-            f"{result.text}"
-        )
-
-        for segment in (getattr(result, "segments", None) or []):
-            if isinstance(segment, dict):
-                segment_start = segment.get("start", 0)
-                segment_end = segment.get("end", 0)
-                segment_text = segment.get("text", "")
-            else:
-                segment_start = getattr(segment, "start", 0)
-                segment_end = getattr(segment, "end", 0)
-                segment_text = getattr(segment, "text", "")
-
-            all_segments.append({
-                "start": float(segment_start) + start_time,
-                "end": float(segment_end) + start_time,
-                "text": str(segment_text).strip()
-            })
-
+    all_segments.sort(key=lambda item: item["start"])
     return {
         "text": "\n".join(transcript_parts),
         "segments": all_segments
+    }
+
+
+def create_scout_audio_chunks(audio, job_dir, sample_interval=120, sample_duration=12):
+    """Build small WAV batches from short, evenly spaced samples of a long video."""
+    scout_dir = job_dir / "scout_audio"
+    scout_dir.mkdir(parents=True, exist_ok=True)
+
+    chunks = []
+    group = []
+    group_number = 0
+
+    with wave.open(str(audio), "rb") as source:
+        channels = source.getnchannels()
+        sample_width = source.getsampwidth()
+        sample_rate = source.getframerate()
+        total_frames = source.getnframes()
+        total_duration = total_frames / float(sample_rate)
+        frame_size = channels * sample_width
+        silence_frames = int(sample_rate * 0.5)
+
+        for start_second in range(0, int(total_duration) + 1, sample_interval):
+            start_frame = int(start_second * sample_rate)
+            if start_frame >= total_frames:
+                break
+
+            source.setpos(start_frame)
+            requested_frames = min(
+                int(sample_duration * sample_rate),
+                total_frames - start_frame
+            )
+            audio_data = source.readframes(requested_frames)
+            actual_frames = len(audio_data) // frame_size
+            if actual_frames <= 0:
+                continue
+
+            group.append({
+                "data": audio_data,
+                "frames": actual_frames,
+                "source_start": start_frame / float(sample_rate)
+            })
+
+            # Eight minutes of 16 kHz mono WAV is comfortably below the API's
+            # 25 MB upload limit. Each batch is transcribed in one API request.
+            if len(group) >= 35:
+                chunks.append(_write_scout_group(
+                    group, scout_dir, group_number, channels,
+                    sample_width, sample_rate, silence_frames
+                ))
+                group_number += 1
+                group = []
+
+        if group:
+            chunks.append(_write_scout_group(
+                group, scout_dir, group_number, channels,
+                sample_width, sample_rate, silence_frames
+            ))
+
+    sampled_seconds = sum(
+        sample["audio_end"] - sample["audio_start"]
+        for chunk in chunks for sample in chunk["samples"]
+    )
+    return chunks, total_duration, sampled_seconds
+
+
+def _write_scout_group(group, scout_dir, group_number, channels,
+                       sample_width, sample_rate, silence_frames):
+    output = scout_dir / f"scout_{group_number:03d}.wav"
+    frame_size = channels * sample_width
+    audio_cursor_frames = 0
+    sample_metadata = []
+    silence = b"\x00" * (silence_frames * frame_size)
+
+    with wave.open(str(output), "wb") as destination:
+        destination.setnchannels(channels)
+        destination.setsampwidth(sample_width)
+        destination.setframerate(sample_rate)
+
+        for index, sample in enumerate(group):
+            start = audio_cursor_frames / float(sample_rate)
+            destination.writeframes(sample["data"])
+            audio_cursor_frames += sample["frames"]
+            end = audio_cursor_frames / float(sample_rate)
+
+            sample_metadata.append({
+                "audio_start": start,
+                "audio_end": end,
+                "source_start": sample["source_start"]
+            })
+
+            if index < len(group) - 1:
+                destination.writeframes(silence)
+                audio_cursor_frames += silence_frames
+
+    return {"path": output, "samples": sample_metadata}
+
+
+def transcribe_scout_video(video, job_dir, client):
+    """Transcribe brief samples across a long source, keeping original timestamps."""
+    audio = extract_audio(video, job_dir)
+    try:
+        chunks, duration, sampled_seconds = create_scout_audio_chunks(audio, job_dir)
+    finally:
+        audio.unlink(missing_ok=True)
+
+    all_segments = []
+    for chunk in chunks:
+        data = transcribe_audio_file(chunk["path"], client)
+        for segment in data["segments"]:
+            segment_start = segment["start"]
+            segment_end = segment["end"]
+
+            matching_sample = next(
+                (
+                    sample for sample in chunk["samples"]
+                    if segment_start < sample["audio_end"]
+                    and segment_end > sample["audio_start"]
+                ),
+                None
+            )
+            if matching_sample is None:
+                continue
+
+            clipped_start = max(segment_start, matching_sample["audio_start"])
+            clipped_end = min(segment_end, matching_sample["audio_end"])
+            if clipped_end <= clipped_start:
+                continue
+
+            source_start = (
+                matching_sample["source_start"]
+                + clipped_start - matching_sample["audio_start"]
+            )
+            source_end = (
+                matching_sample["source_start"]
+                + clipped_end - matching_sample["audio_start"]
+            )
+            all_segments.append({
+                "start": source_start,
+                "end": source_end,
+                "text": segment["text"]
+            })
+
+    all_segments.sort(key=lambda item: item["start"])
+    transcript = "\n".join(
+        f"[{format_clock(item['start'])}] {item['text']}"
+        for item in all_segments
+    )
+
+    return {
+        "text": transcript,
+        "segments": all_segments,
+        "duration_seconds": duration,
+        "sampled_seconds": sampled_seconds
+    }
+
+
+def transcribe_video_range(video, job_dir, client, start_seconds, end_seconds):
+    """Transcribe only the selected neighborhood of the source video."""
+    audio = job_dir / "selected_range.wav"
+    run_ffmpeg([
+        "ffmpeg", "-y",
+        "-ss", f"{start_seconds:.3f}",
+        "-i", str(video),
+        "-t", f"{max(1, end_seconds - start_seconds):.3f}",
+        "-vn", "-ac", "1", "-ar", "16000",
+        "-c:a", "pcm_s16le",
+        str(audio)
+    ])
+    try:
+        return transcribe_audio_file(audio, client, start_seconds)
+    finally:
+        audio.unlink(missing_ok=True)
+nts
     }
 
 
@@ -242,7 +436,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 
-def select_highlight(transcript, brief, client, campaign_text=""):
+def select_highlight(transcript, brief, client, campaign_text="",
+                     allowed_range=None, sparse_samples=False):
+    range_instruction = ""
+    if allowed_range is not None:
+        range_instruction = (
+            f"\nВыбирай фрагмент строго внутри временного диапазона "
+            f"{int(allowed_range[0])}–{int(allowed_range[1])} секунд."
+        )
+
+    sampling_instruction = ""
+    if sparse_samples:
+        sampling_instruction = """
+Это предварительное сканирование длинного видео: в расшифровке есть только
+короткие образцы, равномерно взятые из исходника. Найди самый перспективный
+момент по содержанию образцов. Выбери область вокруг найденного момента;
+следом эта область будет распознана полностью и выбор будет уточнён.
+"""
+
     prompt = f"""
 Ты профессиональный монтажёр коротких вертикальных видео.
 
@@ -259,8 +470,9 @@ def select_highlight(transcript, brief, client, campaign_text=""):
 Не выдумывай события и не добавляй информацию,
 которой нет в расшифровке.
 
-В расшифровке указаны приблизительные временные отметки
-начала пятиминутных фрагментов.
+Временные метки возле фраз указывают время в исходном видео.
+{sampling_instruction}
+{range_instruction}
 
 Верни только JSON:
 
@@ -293,22 +505,25 @@ def select_highlight(transcript, brief, client, campaign_text=""):
         temperature=0.3
     )
 
-    data = json.loads(
-        response.choices[0].message.content
-    )
+    data = json.loads(response.choices[0].message.content)
 
-    start = max(
-        0,
-        int(float(data.get("start_seconds", 0)))
-    )
-
+    start = max(0, int(float(data.get("start_seconds", 0))))
     end = int(float(data.get("end_seconds", start + 40)))
 
     if end <= start:
         end = start + 40
 
+    if allowed_range is not None:
+        lower = max(0, int(allowed_range[0]))
+        upper = max(lower + 20, int(allowed_range[1]))
+        start = max(lower, min(start, upper - 20))
+        end = max(start + 20, min(end, upper))
+
     if end - start > settings.max_clip_seconds:
         end = start + settings.max_clip_seconds
+
+    if allowed_range is not None:
+        end = min(end, int(allowed_range[1]))
 
     return {
         "start_seconds": start,
@@ -316,8 +531,6 @@ def select_highlight(transcript, brief, client, campaign_text=""):
         "title": str(data.get("title", "Short"))[:100],
         "reason": str(data.get("reason", ""))[:500]
     }
-
-
 def render_vertical(video, selection, output, segments):
     start = selection["start_seconds"]
     duration = selection["end_seconds"] - start
@@ -363,35 +576,77 @@ def create_clip(source_url, brief, job_id, campaign_text=""):
     if not settings.openai_api_key:
         raise RuntimeError("Не задан OPENAI_API_KEY.")
 
-    client = OpenAI(
-        api_key=settings.openai_api_key
-    )
-
+    client = OpenAI(api_key=settings.openai_api_key)
     job_dir = Path(settings.work_dir) / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
 
     video = download_source(source_url, job_dir)
+    logger = logging.getLogger(__name__)
 
-    transcript_data = transcribe_video(
-        video,
-        job_dir,
-        client
-    )
+    # For short sources, a complete transcript is still affordable and gives
+    # the selector the best context. Long sources use a low-cost scout pass.
+    scout_data = transcribe_scout_video(video, job_dir, client)
+    duration = scout_data["duration_seconds"]
+    source_minutes = duration / 60.0
+    sampled_minutes = scout_data["sampled_seconds"] / 60.0
 
-    selection = select_highlight(
-        transcript_data["text"],
-        brief,
-        client,
-        campaign_text
-    )
+    if source_minutes <= 15:
+        logger.info(
+            "Short source: using complete transcription (%.1f minutes).",
+            source_minutes
+        )
+        transcript_data = transcribe_video(video, job_dir, client)
+        selection = select_highlight(
+            transcript_data["text"], brief, client, campaign_text,
+            allowed_range=(0, int(duration))
+        )
+    elif not scout_data["text"].strip():
+        logger.warning(
+            "Scout pass found no speech; falling back to full transcription."
+        )
+        transcript_data = transcribe_video(video, job_dir, client)
+        selection = select_highlight(
+            transcript_data["text"], brief, client, campaign_text,
+            allowed_range=(0, int(duration))
+        )
+    else:
+        logger.info(
+            "Long source scout: source=%.1f min, sampled=%.1f min.",
+            source_minutes, sampled_minutes
+        )
+        candidate = select_highlight(
+            scout_data["text"], brief, client, campaign_text,
+            allowed_range=(0, int(duration)),
+            sparse_samples=True
+        )
+
+        detail_padding = 90
+        detail_start = max(0, candidate["start_seconds"] - detail_padding)
+        detail_end = min(
+            int(duration),
+            candidate["end_seconds"] + detail_padding
+        )
+
+        transcript_data = transcribe_video_range(
+            video, job_dir, client, detail_start, detail_end
+        )
+        if not transcript_data["text"].strip():
+            raise RuntimeError(
+                "Не удалось распознать речь в выбранном фрагменте. "
+                "Попробуй другое исходное видео."
+            )
+
+        selection = select_highlight(
+            transcript_data["text"], brief, client, campaign_text,
+            allowed_range=(detail_start, detail_end)
+        )
+        logger.info(
+            "Detailed transcription: %.1f minutes; total sampled audio: %.1f minutes.",
+            (detail_end - detail_start) / 60.0,
+            sampled_minutes + (detail_end - detail_start) / 60.0
+        )
 
     output = job_dir / "final_short.mp4"
-
-    render_vertical(
-        video,
-        selection,
-        output,
-        transcript_data["segments"]
-    )
-
+    render_vertical(video, selection, output, transcript_data["segments"])
     return output, selection
+
