@@ -168,6 +168,7 @@ async def _process_and_send(update, user_id, state, worker_id):
                 create_clip, source_url, brief, job_id, campaign_text
             )
             caption = (
+                f"🤖 Обработчик: Бот №{worker_id}\n"
                 "🎉 Ролик готов!\n"
                 f"Название: {selection['title']}\n"
                 f"Фрагмент: {selection['start_seconds']}–{selection['end_seconds']} сек.\n"
@@ -192,7 +193,7 @@ async def _process_and_send(update, user_id, state, worker_id):
     except Exception as error:
         logger.exception("Video processing failed")
         await update.message.reply_text(
-            f"❌ Не удалось создать ролик: {str(error)[:1200]}"
+            f"❌ Бот №{worker_id}: не удалось создать ролик: {str(error)[:1200]}"
         )
     finally:
         WORKER_ACTIVE[worker_id] = False
