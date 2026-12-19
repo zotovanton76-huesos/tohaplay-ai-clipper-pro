@@ -130,11 +130,11 @@ def transcribe_video(video, job_dir, client):
             )
 
         transcript_parts.append(
-            f"\\n[Фрагмент примерно с {start_time} секунды]\\n"
+            f"\n[Фрагмент примерно с {start_time} секунды]\n"
             f"{result.text}"
         )
 
-    return "\\n".join(transcript_parts)
+    return "\n".join(transcript_parts)
 
 
 def select_highlight(transcript, brief, client, campaign_text=""):
