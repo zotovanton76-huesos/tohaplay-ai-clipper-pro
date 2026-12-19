@@ -120,7 +120,7 @@ def transcribe_video(video, job_dir, client):
     return "\n".join(transcript_parts)
 
 
-def select_highlight(transcript, brief, client):
+def select_highlight(transcript, brief, client, campaign_text=""):
     prompt = f"""
 Ты профессиональный монтажёр коротких вертикальных видео.
 
@@ -216,7 +216,7 @@ def render_vertical(video, selection, output):
     ])
 
 
-def create_clip(source_url, brief, job_id):
+def create_clip(source_url, brief, job_id, campaign_text=""):
     if not settings.openai_api_key:
         raise RuntimeError("Не задан OPENAI_API_KEY.")
 
