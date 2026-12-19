@@ -160,8 +160,8 @@ async def _process_and_send(update, user_id, state, worker_id):
             await update.message.reply_text(
                 "🎬 Начинаю обработку по заданию Prime Oracles:\n"
                 "1. Скачиваю YouTube-видео.\n"
-                "2. Распознаю речь.\n"
-                "3. Выбираю фрагмент по требованиям кампании.\n"
+                "2. Коротко проверяю видео и ищу перспективный момент.\n"
+                "3. Подробно распознаю только выбранный участок.\n"
                 "4. Создаю вертикальный ролик."
             )
             output, selection = await asyncio.to_thread(
