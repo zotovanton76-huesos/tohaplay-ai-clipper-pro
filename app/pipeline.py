@@ -1,4 +1,5 @@
 
+import base64
 import json
 import shutil
 import subprocess
@@ -36,6 +37,21 @@ def download_source(url, job_dir):
         "retries": 3,
         "fragment_retries": 3,
     }
+
+    # Optional YouTube login cookies are supplied as a base64-encoded
+    # Railway variable; never commit the cookie file to the repository.
+    if settings.youtube_cookies_base64:
+        cookies_file = job_dir / "youtube_cookies.txt"
+        try:
+            cookies_file.write_bytes(
+                base64.b64decode(settings.youtube_cookies_base64, validate=True)
+            )
+            cookies_file.chmod(0o600)
+        except Exception as exc:
+            raise RuntimeError(
+                "Переменная YOUTUBE_COOKIES_BASE64 содержит некорректные данные."
+            ) from exc
+        options["cookiefile"] = str(cookies_file)
 
     with yt_dlp.YoutubeDL(options) as downloader:
         info = downloader.extract_info(url, download=False)
