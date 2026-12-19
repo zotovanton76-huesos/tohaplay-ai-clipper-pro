@@ -1,4 +1,3 @@
-
 import base64
 import json
 import shutil
@@ -29,7 +28,10 @@ def download_source(url, job_dir):
 
     options = {
         "outtmpl": str(job_dir / "source.%(ext)s"),
-        "format": "bv*+ba/b",
+        # Prefer a single combined stream: some YouTube videos do not expose
+        # separate video/audio formats to yt-dlp. Fall back to the best
+        # available format instead of failing on a strict format selector.
+        "format": "best",
         "merge_output_format": "mp4",
         "noplaylist": True,
         "quiet": True,
