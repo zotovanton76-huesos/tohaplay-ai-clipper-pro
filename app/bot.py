@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 import shutil
+import subprocess
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
@@ -20,6 +21,46 @@ logger = logging.getLogger(__name__)
 USER_STATE = {}
 PROCESSING_SEMAPHORE = asyncio.Semaphore(3)
 
+
+
+
+def compress_video_for_telegram(video_path: Path) -> Path:
+    """Re-encode oversized clips to stay below Telegram's cloud Bot API upload limit."""
+    limit_bytes = 49 * 1024 * 1024
+    compressed = video_path.with_name(video_path.stem + "_telegram.mp4")
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(video_path),
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
+            str(compressed),
+        ],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    if compressed.stat().st_size <= limit_bytes:
+        return compressed
+
+    smaller = video_path.with_name(video_path.stem + "_telegram_small.mp4")
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-i", str(video_path),
+            "-vf", "scale=720:1280:force_original_aspect_ratio=decrease",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+            "-c:a", "aac", "-b:a", "80k", "-movflags", "+faststart",
+            str(smaller),
+        ],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    if smaller.stat().st_size <= limit_bytes:
+        compressed.unlink(missing_ok=True)
+        return smaller
+
+    compressed.unlink(missing_ok=True)
+    smaller.unlink(missing_ok=True)
+    raise RuntimeError(
+        "Готовый ролик не удалось уменьшить до лимита Telegram. "
+        "Попробуй ещё раз или сократи длительность ролика."
+    )
 
 def is_valid_url(value: str) -> bool:
     try:
@@ -80,7 +121,15 @@ async def _process_and_send(update, user_id, state):
                 f"Фрагмент: {selection['start_seconds']}–{selection['end_seconds']} сек.\n"
                 f"Почему выбран: {selection['reason']}"
             )
-            with output.open("rb") as video_file:
+            telegram_video = output
+            if output.stat().st_size > 49 * 1024 * 1024:
+                await update.message.reply_text(
+                    "📦 Ролик готов, но файл большой. Уменьшаю размер для отправки в Telegram..."
+                )
+                telegram_video = await asyncio.to_thread(
+                    compress_video_for_telegram, output
+                )
+            with telegram_video.open("rb") as video_file:
                 await update.message.reply_video(
                     video=video_file, caption=caption[:1000], supports_streaming=True
                 )
@@ -94,6 +143,13 @@ async def _process_and_send(update, user_id, state):
             f"❌ Не удалось создать ролик: {str(error)[:1200]}"
         )
     finally:
+        for suffix in ("_telegram.mp4", "_telegram_small.mp4"):
+            try:
+                (Path(settings.work_dir) / job_id).glob(f"*{suffix}")
+                for candidate in (Path(settings.work_dir) / job_id).glob(f"*{suffix}"):
+                    candidate.unlink(missing_ok=True)
+            except Exception:
+                logger.warning("Could not remove temporary compressed video", exc_info=True)
         shutil.rmtree(Path(settings.work_dir) / job_id, ignore_errors=True)
         if USER_STATE.get(user_id) is state:
             USER_STATE.pop(user_id, None)
