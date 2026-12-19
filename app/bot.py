@@ -18,6 +18,7 @@ from .prime_oracles import fetch_campaign, is_prime_oracles_campaign_url
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 USER_STATE = {}
+PROCESSING_SEMAPHORE = asyncio.Semaphore(3)
 
 
 def is_valid_url(value: str) -> bool:
@@ -44,37 +45,49 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def create_and_send(update, user_id, state):
+    # Copy the state because the user may immediately start another job.
+    job_state = dict(state)
+    await update.message.reply_text(
+        "📥 Задание принято в очередь. Одновременно бот обрабатывает до 3 видео.\n"
+        "Если все три места заняты, твоё видео начнёт обрабатываться автоматически, "
+        "когда освободится место."
+    )
+    asyncio.create_task(_process_and_send(update, user_id, job_state))
+
+
+async def _process_and_send(update, user_id, state):
     source_url = state["source_url"]
     campaign_text = state.get("campaign_text", "")
     brief = "Самостоятельно выполни требования кампании Prime Oracles. Не запрашивай у пользователя дополнительное описание. Выбери наиболее подходящий фрагмент исходника и подготовь вертикальный ролик."
     platform = "TikTok" if "tiktok" in campaign_text.lower() else "YouTube Shorts"
     job_id = f"{user_id}_{uuid.uuid4().hex[:8]}"
 
-    await update.message.reply_text(
-        "🎬 Начинаю обработку по заданию Prime Oracles:\n"
-        "1. Скачиваю YouTube-видео.\n"
-        "2. Распознаю речь.\n"
-        "3. Выбираю фрагмент по требованиям кампании.\n"
-        "4. Создаю вертикальный ролик."
-    )
     try:
-        output, selection = await asyncio.to_thread(
-            create_clip, source_url, brief, job_id, campaign_text
-        )
-        caption = (
-            "🎉 Ролик готов!\n"
-            f"Название: {selection['title']}\n"
-            f"Фрагмент: {selection['start_seconds']}–{selection['end_seconds']} сек.\n"
-            f"Почему выбран: {selection['reason']}"
-        )
-        with output.open("rb") as video_file:
-            await update.message.reply_video(
-                video=video_file, caption=caption[:1000], supports_streaming=True
+        async with PROCESSING_SEMAPHORE:
+            await update.message.reply_text(
+                "🎬 Начинаю обработку по заданию Prime Oracles:\n"
+                "1. Скачиваю YouTube-видео.\n"
+                "2. Распознаю речь.\n"
+                "3. Выбираю фрагмент по требованиям кампании.\n"
+                "4. Создаю вертикальный ролик."
             )
-        await update.message.reply_text(
-            f"Готово для {platform}. Перед публикацией проверь остальные условия "
-            "кампании: описание, отметки, ссылку в профиле, сроки и требования к аккаунту."
-        )
+            output, selection = await asyncio.to_thread(
+                create_clip, source_url, brief, job_id, campaign_text
+            )
+            caption = (
+                "🎉 Ролик готов!\n"
+                f"Название: {selection['title']}\n"
+                f"Фрагмент: {selection['start_seconds']}–{selection['end_seconds']} сек.\n"
+                f"Почему выбран: {selection['reason']}"
+            )
+            with output.open("rb") as video_file:
+                await update.message.reply_video(
+                    video=video_file, caption=caption[:1000], supports_streaming=True
+                )
+            await update.message.reply_text(
+                f"Готово для {platform}. Перед публикацией проверь остальные условия "
+                "кампании: описание, отметки, ссылку в профиле, сроки и требования к аккаунту."
+            )
     except Exception as error:
         logger.exception("Video processing failed")
         await update.message.reply_text(
@@ -82,7 +95,8 @@ async def create_and_send(update, user_id, state):
         )
     finally:
         shutil.rmtree(Path(settings.work_dir) / job_id, ignore_errors=True)
-        USER_STATE.pop(user_id, None)
+        if USER_STATE.get(user_id) is state:
+            USER_STATE.pop(user_id, None)
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
