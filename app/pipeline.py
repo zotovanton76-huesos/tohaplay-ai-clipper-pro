@@ -572,6 +572,30 @@ def render_vertical(video, selection, output, segments):
     ])
 
 
+def get_video_duration(video):
+    result = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(video)
+        ],
+        capture_output=True,
+        text=True
+    )
+    if result.returncode != 0:
+        raise RuntimeError(
+            "Не удалось определить длительность видео: " + (result.stderr or "")[-500:]
+        )
+    try:
+        duration = float(result.stdout.strip())
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("Не удалось определить длительность исходного видео.") from exc
+    if duration <= 0:
+        raise RuntimeError("Исходное видео имеет некорректную длительность.")
+    return duration
+
+
 def create_clip(source_url, brief, job_id, campaign_text=""):
     if not settings.openai_api_key:
         raise RuntimeError("Не задан OPENAI_API_KEY.")
@@ -582,14 +606,11 @@ def create_clip(source_url, brief, job_id, campaign_text=""):
 
     video = download_source(source_url, job_dir)
     logger = logging.getLogger(__name__)
-
-    # For short sources, a complete transcript is still affordable and gives
-    # the selector the best context. Long sources use a low-cost scout pass.
-    scout_data = transcribe_scout_video(video, job_dir, client)
-    duration = scout_data["duration_seconds"]
+    duration = get_video_duration(video)
     source_minutes = duration / 60.0
-    sampled_minutes = scout_data["sampled_seconds"] / 60.0
 
+    # Short sources get a full transcript. Long sources get a sparse scout pass
+    # followed by a detailed transcript of only the promising neighborhood.
     if source_minutes <= 15:
         logger.info(
             "Short source: using complete transcription (%.1f minutes).",
@@ -600,51 +621,55 @@ def create_clip(source_url, brief, job_id, campaign_text=""):
             transcript_data["text"], brief, client, campaign_text,
             allowed_range=(0, int(duration))
         )
-    elif not scout_data["text"].strip():
-        logger.warning(
-            "Scout pass found no speech; falling back to full transcription."
-        )
-        transcript_data = transcribe_video(video, job_dir, client)
-        selection = select_highlight(
-            transcript_data["text"], brief, client, campaign_text,
-            allowed_range=(0, int(duration))
-        )
     else:
-        logger.info(
-            "Long source scout: source=%.1f min, sampled=%.1f min.",
-            source_minutes, sampled_minutes
-        )
-        candidate = select_highlight(
-            scout_data["text"], brief, client, campaign_text,
-            allowed_range=(0, int(duration)),
-            sparse_samples=True
-        )
+        scout_data = transcribe_scout_video(video, job_dir, client)
+        sampled_minutes = scout_data["sampled_seconds"] / 60.0
 
-        detail_padding = 90
-        detail_start = max(0, candidate["start_seconds"] - detail_padding)
-        detail_end = min(
-            int(duration),
-            candidate["end_seconds"] + detail_padding
-        )
-
-        transcript_data = transcribe_video_range(
-            video, job_dir, client, detail_start, detail_end
-        )
-        if not transcript_data["text"].strip():
-            raise RuntimeError(
-                "Не удалось распознать речь в выбранном фрагменте. "
-                "Попробуй другое исходное видео."
+        if not scout_data["text"].strip():
+            logger.warning(
+                "Scout pass found no speech; falling back to full transcription."
+            )
+            transcript_data = transcribe_video(video, job_dir, client)
+            selection = select_highlight(
+                transcript_data["text"], brief, client, campaign_text,
+                allowed_range=(0, int(duration))
+            )
+        else:
+            logger.info(
+                "Long source scout: source=%.1f min, sampled=%.1f min.",
+                source_minutes, sampled_minutes
+            )
+            candidate = select_highlight(
+                scout_data["text"], brief, client, campaign_text,
+                allowed_range=(0, int(duration)),
+                sparse_samples=True
             )
 
-        selection = select_highlight(
-            transcript_data["text"], brief, client, campaign_text,
-            allowed_range=(detail_start, detail_end)
-        )
-        logger.info(
-            "Detailed transcription: %.1f minutes; total sampled audio: %.1f minutes.",
-            (detail_end - detail_start) / 60.0,
-            sampled_minutes + (detail_end - detail_start) / 60.0
-        )
+            detail_padding = 90
+            detail_start = max(0, candidate["start_seconds"] - detail_padding)
+            detail_end = min(
+                int(duration),
+                candidate["end_seconds"] + detail_padding
+            )
+
+            transcript_data = transcribe_video_range(
+                video, job_dir, client, detail_start, detail_end
+            )
+            if not transcript_data["text"].strip():
+                raise RuntimeError(
+                    "Не удалось распознать речь в выбранном фрагменте. "
+                    "Попробуй другое исходное видео."
+                )
+
+            selection = select_highlight(
+                transcript_data["text"], brief, client, campaign_text,
+                allowed_range=(detail_start, detail_end)
+            )
+            logger.info(
+                "Detailed transcription: %.1f minutes; total sampled audio: %.1f minutes.",
+                (detail_end - detail_start) / 60.0,
+                sampled_minutes + (detail_end - detail_start) / 60.0
+            )
 
     output = job_dir / "final_short.mp4"
     render_vertical(video, selection, output, transcript_data["segments"])
