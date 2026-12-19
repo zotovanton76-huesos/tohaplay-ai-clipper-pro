@@ -45,8 +45,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def create_and_send(update, user_id, state):
-    # Copy the state because the user may immediately start another job.
-    job_state = dict(state)
+    # Keep this exact state object so an older job cannot clear a newer session.
+    job_state = state
     await update.message.reply_text(
         "📥 Задание принято в очередь. Одновременно бот обрабатывает до 3 видео.\n"
         "Если все три места заняты, твоё видео начнёт обрабатываться автоматически, "
