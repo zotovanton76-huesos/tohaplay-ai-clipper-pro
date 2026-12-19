@@ -145,7 +145,10 @@ def split_audio(audio, job_dir):
         str(chunks_dir / "chunk_%03d.wav")
     ])
 
-    return sorted(chunks_dir.glob("chunkdef format_clock(seconds):
+    return sorted(chunks_dir.glob("chunk_*.wav"))
+
+
+def format_clock(seconds):
     seconds = max(0, int(seconds))
     hours, remainder = divmod(seconds, 3600)
     minutes, whole_seconds = divmod(remainder, 60)
@@ -174,13 +177,13 @@ def transcribe_audio_file(audio_path, client, offset_seconds=0):
             segment_end = getattr(segment, "end", 0)
             segment_text = getattr(segment, "text", "")
 
-        text = str(segment_text).strip()
-        if not text:
+        segment_text = str(segment_text).strip()
+        if not segment_text:
             continue
         segments.append({
             "start": float(segment_start) + offset_seconds,
             "end": float(segment_end) + offset_seconds,
-            "text": text
+            "text": segment_text
         })
 
     segments.sort(key=lambda item: item["start"])
@@ -252,8 +255,7 @@ def create_scout_audio_chunks(audio, job_dir, sample_interval=120, sample_durati
                 "source_start": start_frame / float(sample_rate)
             })
 
-            # Eight minutes of 16 kHz mono WAV is comfortably below the API's
-            # 25 MB upload limit. Each batch is transcribed in one API request.
+            # Each upload stays comfortably below the transcription API's 25 MB limit.
             if len(group) >= 35:
                 chunks.append(_write_scout_group(
                     group, scout_dir, group_number, channels,
@@ -289,14 +291,14 @@ def _write_scout_group(group, scout_dir, group_number, channels,
         destination.setframerate(sample_rate)
 
         for index, sample in enumerate(group):
-            start = audio_cursor_frames / float(sample_rate)
+            sample_start = audio_cursor_frames / float(sample_rate)
             destination.writeframes(sample["data"])
             audio_cursor_frames += sample["frames"]
-            end = audio_cursor_frames / float(sample_rate)
+            sample_end = audio_cursor_frames / float(sample_rate)
 
             sample_metadata.append({
-                "audio_start": start,
-                "audio_end": end,
+                "audio_start": sample_start,
+                "audio_end": sample_end,
                 "source_start": sample["source_start"]
             })
 
@@ -382,10 +384,6 @@ def transcribe_video_range(video, job_dir, client, start_seconds, end_seconds):
         return transcribe_audio_file(audio, client, start_seconds)
     finally:
         audio.unlink(missing_ok=True)
-nts
-    }
-
-
 def ass_timestamp(seconds):
     centiseconds = max(0, int(round(seconds * 100)))
     hours, remainder = divmod(centiseconds, 360000)
