@@ -384,6 +384,8 @@ def transcribe_video_range(video, job_dir, client, start_seconds, end_seconds):
         return transcribe_audio_file(audio, client, start_seconds)
     finally:
         audio.unlink(missing_ok=True)
+
+
 def ass_timestamp(seconds):
     centiseconds = max(0, int(round(seconds * 100)))
     hours, remainder = divmod(centiseconds, 360000)
@@ -529,6 +531,8 @@ def select_highlight(transcript, brief, client, campaign_text="",
         "title": str(data.get("title", "Short"))[:100],
         "reason": str(data.get("reason", ""))[:500]
     }
+
+
 def render_vertical(video, selection, output, segments):
     start = selection["start_seconds"]
     duration = selection["end_seconds"] - start
