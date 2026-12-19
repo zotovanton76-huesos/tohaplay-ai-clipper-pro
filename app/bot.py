@@ -16,7 +16,8 @@ from telegram.ext import (
 )
 
 from .config import settings
-from .pipeline import create_clip\nfrom .prime_oracles import fetch_campaign, is_prime_oracles_campaign_url
+from .pipeline import create_clip
+from .prime_oracles import fetch_campaign, is_prime_oracles_campaign_url
 
 
 logging.basicConfig(level=logging.INFO)
@@ -29,10 +30,7 @@ USER_STATE = {}
 def is_valid_url(value: str) -> bool:
     try:
         parsed = urlparse(value.strip())
-        return (
-            parsed.scheme in ("http", "https")
-            and bool(parsed.netloc)
-        )
+        return parsed.scheme in ("http", "https") and bool(parsed.netloc)
     except Exception:
         return False
 
@@ -63,7 +61,8 @@ async def choose_platform(update: Update, context: ContextTypes.DEFAULT_TYPE):
     platform_name = "TikTok" if platform == "tiktok" else "YouTube Shorts"
     await query.edit_message_text(
         f"Выбрана платформа: {platform_name}.\n\n"
-        "Сначала отправь ссылку на кампанию Prime Oracles (страница /rewards/...).\n"\n        "Я попробую прочитать требования автоматически."
+        "Сначала отправь ссылку на кампанию Prime Oracles "
+        "(страница /rewards/...). Я попробую прочитать требования автоматически."
     )
 
 
@@ -130,6 +129,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         brief = message_text
         platform = state["platform"]
         source_url = state["source_url"]
+        campaign_text = state.get("campaign_text", "")
         job_id = f"{user_id}_{uuid.uuid4().hex[:8]}"
 
         await update.message.reply_text(
@@ -137,7 +137,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "Начинаю обработку:\n"
             "1. Скачиваю исходник.\n"
             "2. Распознаю речь.\n"
-            "3. Ищу интересный момент.\n"
+            "3. Ищу интересный момент с учётом кампании.\n"
             "4. Создаю вертикальный ролик.\n\n"
             "Обработка может занять некоторое время."
         )
@@ -162,9 +162,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     supports_streaming=True,
                 )
 
-            await update.message.reply_text(\n                "⚠️ Я учёл текст карточки при выборе фрагмента. Но публикацию, " 
-                "ссылку в профиле, срок отправки заявки и статистику аккаунта " 
-                "бот автоматически проверить не может — проверь эти пункты перед публикацией."\n            )\n\n            if platform == "tiktok":
+            await update.message.reply_text(
+                "⚠️ Текст кампании учтён при выборе фрагмента. Но бот пока не "
+                "может проверить публикацию, ссылку в профиле, срок отправки "
+                "заявки или статистику аккаунта. Проверь эти пункты перед публикацией."
+            )
+
+            if platform == "tiktok":
                 await update.message.reply_text(
                     "📱 Скачай готовый MP4 и опубликуй его самостоятельно в TikTok."
                 )
