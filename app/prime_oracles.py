@@ -50,7 +50,7 @@ def is_prime_oracles_campaign_url(value: str) -> bool:
 def _youtube_links(values):
     found = []
     pattern = re.compile(
-        r"https?://(?:(?:www|m)\\.)?(?:youtube\\.com/(?:watch\\?[^\\s\"'<>]*|shorts/[^\\s\"'<>/?]+|live/[^\\s\"'<>/?]+)|youtu\\.be/[^\\s\"'<>/?]+)",
+        r"https?://(?:(?:www|m)\.)?(?:youtube\.com/(?:watch\?[^\s\"'<>]*|shorts/[^\s\"'<>/?]+|live/[^\s\"'<>/?]+)|youtu\.be/[^\s\"'<>/?]+)",
         re.I,
     )
     for value in values:
