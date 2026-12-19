@@ -2,6 +2,7 @@ import base64
 import json
 import shutil
 import subprocess
+import textwrap
 from pathlib import Path
 
 import yt_dlp
@@ -119,13 +120,16 @@ def transcribe_video(video, job_dir, client):
     chunks = split_audio(audio, job_dir)
 
     transcript_parts = []
+    all_segments = []
 
     for index, chunk in enumerate(chunks):
         start_time = index * 300
 
         with chunk.open("rb") as audio_file:
             result = client.audio.transcriptions.create(
-                model="gpt-4o-mini-transcribe",
+                model="whisper-1",
+                response_format="verbose_json",
+                timestamp_granularities=["segment"],
                 file=audio_file
             )
 
@@ -134,7 +138,76 @@ def transcribe_video(video, job_dir, client):
             f"{result.text}"
         )
 
-    return "\n".join(transcript_parts)
+        for segment in (getattr(result, "segments", None) or []):
+            if isinstance(segment, dict):
+                segment_start = segment.get("start", 0)
+                segment_end = segment.get("end", 0)
+                segment_text = segment.get("text", "")
+            else:
+                segment_start = getattr(segment, "start", 0)
+                segment_end = getattr(segment, "end", 0)
+                segment_text = getattr(segment, "text", "")
+
+            all_segments.append({
+                "start": float(segment_start) + start_time,
+                "end": float(segment_end) + start_time,
+                "text": str(segment_text).strip()
+            })
+
+    return {
+        "text": "\n".join(transcript_parts),
+        "segments": all_segments
+    }
+
+
+def ass_timestamp(seconds):
+    centiseconds = max(0, int(round(seconds * 100)))
+    hours, remainder = divmod(centiseconds, 360000)
+    minutes, remainder = divmod(remainder, 6000)
+    whole_seconds, fraction = divmod(remainder, 100)
+    return f"{hours}:{minutes:02d}:{whole_seconds:02d}.{fraction:02d}"
+
+
+def create_ass_subtitles(segments, selection, output):
+    clip_start = selection["start_seconds"]
+    clip_end = selection["end_seconds"]
+
+    header = """[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: TikTok,Arial,54,&H00FFFFFF,&H0000FFFF,&H00101010,&H90000000,1,0,0,0,100,100,0,0,1,4,1,2,90,90,190,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+
+    events = []
+    for segment in segments:
+        start = max(float(segment["start"]), clip_start)
+        end = min(float(segment["end"]), clip_end)
+        caption = str(segment.get("text", "")).strip()
+
+        if not caption or end <= start:
+            continue
+
+        caption = caption.replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}")
+        lines = textwrap.wrap(caption, width=34) or [caption]
+        caption = r"\N".join(lines[:2])
+
+        events.append(
+            f"Dialogue: 0,{ass_timestamp(start - clip_start)},"
+            f"{ass_timestamp(end - clip_start)},TikTok,,0,0,0,,{caption}"
+        )
+
+    output.write_text(header + "\n".join(events) + "\n", encoding="utf-8")
+
+
 
 
 def select_highlight(transcript, brief, client, campaign_text=""):
@@ -213,9 +286,27 @@ def select_highlight(transcript, brief, client, campaign_text=""):
     }
 
 
-def render_vertical(video, selection, output):
+def render_vertical(video, selection, output, segments):
     start = selection["start_seconds"]
     duration = selection["end_seconds"] - start
+    subtitles_file = output.with_suffix(".ass")
+    create_ass_subtitles(segments, selection, subtitles_file)
+
+    subtitle_path = (
+        str(subtitles_file)
+        .replace("\\", "\\\\")
+        .replace(":", "\\:")
+        .replace("'", "\\'")
+    )
+
+    video_filter = (
+        "[0:v]split=2[bg][fg];"
+        "[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
+        "crop=1080:1920,boxblur=24:12,eq=brightness=-0.22[background];"
+        "[fg]scale=1080:1920:force_original_aspect_ratio=decrease[foreground];"
+        f"[background][foreground]overlay=(W-w)/2:(H-h)/2,"
+        f"ass='{subtitle_path}'[v]"
+    )
 
     run_ffmpeg([
         "ffmpeg",
@@ -223,14 +314,14 @@ def render_vertical(video, selection, output):
         "-ss", str(start),
         "-i", str(video),
         "-t", str(duration),
-        "-vf",
-        "scale=1080:1920:force_original_aspect_ratio=increase,"
-        "crop=1080:1920",
+        "-filter_complex", video_filter,
+        "-map", "[v]",
+        "-map", "0:a?",
         "-c:v", "libx264",
         "-preset", "veryfast",
-        "-crf", "23",
+        "-crf", "21",
         "-c:a", "aac",
-        "-b:a", "128k",
+        "-b:a", "160k",
         "-movflags", "+faststart",
         str(output)
     ])
@@ -249,14 +340,14 @@ def create_clip(source_url, brief, job_id, campaign_text=""):
 
     video = download_source(source_url, job_dir)
 
-    transcript = transcribe_video(
+    transcript_data = transcribe_video(
         video,
         job_dir,
         client
     )
 
     selection = select_highlight(
-        transcript,
+        transcript_data["text"],
         brief,
         client,
         campaign_text
@@ -267,7 +358,8 @@ def create_clip(source_url, brief, job_id, campaign_text=""):
     render_vertical(
         video,
         selection,
-        output
+        output,
+        transcript_data["segments"]
     )
 
     return output, selection
