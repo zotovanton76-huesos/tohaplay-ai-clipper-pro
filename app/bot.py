@@ -125,7 +125,7 @@ async def choose_worker(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         USER_STATE[user_id] = {"step": "campaign", "worker_id": worker_id}
         await query.edit_message_text(
-            f"✅ Выбран Бот №{worker_id}.\\n\\n"
+            f"✅ Выбран Бот №{worker_id}.\n\n"
             "Теперь отправь ссылку на кампанию Prime Oracles. "
             "Этот ролик будет закреплён за выбранным обработчиком."
         )
@@ -196,7 +196,6 @@ async def _process_and_send(update, user_id, state, worker_id):
         )
     finally:
         WORKER_ACTIVE[worker_id] = False
-        WORKER_QUEUED[worker_id] = max(0, WORKER_QUEUED[worker_id] - 1)
         for suffix in ("_telegram.mp4", "_telegram_small.mp4"):
             try:
                 (Path(settings.work_dir) / job_id).glob(f"*{suffix}")
