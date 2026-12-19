@@ -16,7 +16,7 @@ from telegram.ext import (
 )
 
 from .config import settings
-from .pipeline import create_clip
+from .pipeline import create_clip\nfrom .prime_oracles import fetch_campaign, is_prime_oracles_campaign_url
 
 
 logging.basicConfig(level=logging.INFO)
@@ -57,13 +57,13 @@ async def choose_platform(update: Update, context: ContextTypes.DEFAULT_TYPE):
     platform = query.data.split(":", 1)[1]
     USER_STATE[query.from_user.id] = {
         "platform": platform,
-        "step": "source",
+        "step": "campaign",
     }
 
     platform_name = "TikTok" if platform == "tiktok" else "YouTube Shorts"
     await query.edit_message_text(
         f"Выбрана платформа: {platform_name}.\n\n"
-        "Теперь отправь ссылку на исходное видео."
+        "Сначала отправь ссылку на кампанию Prime Oracles (страница /rewards/...).\n"\n        "Я попробую прочитать требования автоматически."
     )
 
 
@@ -79,6 +79,37 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Сначала нажми /start и выбери платформу.")
         return
 
+    if state["step"] == "campaign":
+        if not is_prime_oracles_campaign_url(message_text):
+            await update.message.reply_text(
+                "Пришли ссылку именно на карточку Prime Oracles вида "
+                "https://www.primeoracles.com/rewards/..."
+            )
+            return
+
+        status = await update.message.reply_text(
+            "🔎 Читаю условия кампании Prime Oracles..."
+        )
+        try:
+            campaign = await asyncio.to_thread(fetch_campaign, message_text)
+        except Exception as error:
+            await status.edit_text(
+                "❌ Не получилось надёжно прочитать карточку.\n\n"
+                f"{str(error)[:900]}\n\n"
+                "Монтаж не запускаю, чтобы не нарушить требования кампании."
+            )
+            return
+
+        state["campaign_url"] = campaign["url"]
+        state["campaign_text"] = campaign["text"]
+        state["step"] = "source"
+        await status.edit_text(
+            "✅ Условия кампании получены.\n"
+            f"Карточка: {campaign['title']}\n\n"
+            "Теперь отправь ссылку на исходное видео."
+        )
+        return
+
     if state["step"] == "source":
         if not is_valid_url(message_text):
             await update.message.reply_text(
@@ -89,10 +120,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         state["source_url"] = message_text
         state["step"] = "brief"
         await update.message.reply_text(
-            "✅ Ссылка принята!\n\n"
-            "Теперь опиши, каким должен быть ролик.\n\n"
-            "Например: «Сделай динамичный Shorts на 40 секунд, "
-            "с яркими субтитрами, быстрым началом и акцентом на смешной момент»."
+            "✅ Ссылка на исходник принята!\n\n"
+            "Теперь опиши, каким должен быть ролик. Я также учту требования кампании.\n\n"
+            "Например: «Найди самый напряжённый момент, сделай динамичный ролик на 30 секунд»."
         )
         return
 
@@ -114,7 +144,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         try:
             output, selection = await asyncio.to_thread(
-                create_clip, source_url, brief, job_id
+                create_clip, source_url, brief, job_id, campaign_text
             )
 
             caption = (
@@ -132,7 +162,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     supports_streaming=True,
                 )
 
-            if platform == "tiktok":
+            await update.message.reply_text(\n                "⚠️ Я учёл текст карточки при выборе фрагмента. Но публикацию, " 
+                "ссылку в профиле, срок отправки заявки и статистику аккаунта " 
+                "бот автоматически проверить не может — проверь эти пункты перед публикацией."\n            )\n\n            if platform == "tiktok":
                 await update.message.reply_text(
                     "📱 Скачай готовый MP4 и опубликуй его самостоятельно в TikTok."
                 )
