@@ -1,5 +1,7 @@
 import base64
+import http.cookiejar
 import json
+import logging
 import shutil
 import subprocess
 import textwrap
@@ -54,6 +56,36 @@ def download_source(url, job_dir):
                 "Переменная YOUTUBE_COOKIES_BASE64 содержит некорректные данные."
             ) from exc
         options["cookiefile"] = str(cookies_file)
+
+        # Log cookie-file diagnostics without ever exposing cookie values.
+        try:
+            jar = http.cookiejar.MozillaCookieJar(str(cookies_file))
+            jar.load(ignore_discard=True, ignore_expires=True)
+            youtube_cookies = [
+                cookie for cookie in jar
+                if cookie.domain.lstrip(".").lower() in ("youtube.com", "google.com")
+                or cookie.domain.lstrip(".").lower().endswith(".youtube.com")
+            ]
+            active_youtube_cookies = [
+                cookie for cookie in youtube_cookies
+                if not cookie.is_expired()
+            ]
+            auth_names = {"SID", "SAPISID", "__Secure-1PSID", "LOGIN_INFO"}
+            found_auth_names = sorted({
+                cookie.name for cookie in active_youtube_cookies
+                if cookie.name in auth_names
+            })
+            logging.getLogger(__name__).info(
+                "YouTube cookies loaded: total=%d, active=%d, auth_cookie_names=%s",
+                len(youtube_cookies),
+                len(active_youtube_cookies),
+                ",".join(found_auth_names) or "none"
+            )
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Could not inspect YouTube cookie file (%s). Cookie values are not logged.",
+                type(exc).__name__
+            )
 
     with yt_dlp.YoutubeDL(options) as downloader:
         info = downloader.extract_info(url, download=False)
