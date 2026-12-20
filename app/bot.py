@@ -311,9 +311,9 @@ async def _process_and_send(update, user_id, state, worker_id):
         "cinematic": "Кинематографичный монтаж: плавная подача, аккуратный цвет, выразительный цельный фрагмент без резких лишних эффектов.",
         "clean": "Чистый минималистичный монтаж: естественные цвета, простой кадр, без декоративных эффектов и лишних визуальных украшений.",
     }
-    brief += "\\n\nСтиль монтажа: " + style_instructions.get(style, style_instructions["dynamic"])
+    brief += "\n\nСтиль монтажа: " + style_instructions.get(style, style_instructions["dynamic"])
     if custom_brief:
-        brief += "\\n\nДополнительные пожелания пользователя: " + custom_brief
+        brief += "\n\nДополнительные пожелания пользователя: " + custom_brief
 
     if not subtitles_enabled:
         subtitle_language = "none"
@@ -328,12 +328,17 @@ async def _process_and_send(update, user_id, state, worker_id):
                 f"🤖 Бот №{worker_id} начал обработку твоего задания."
             )
 
+            await update.message.reply_text(
+                f"🎨 Стиль: {STYLE_LABELS.get(style, STYLE_LABELS['dynamic'])}; "
+                f"субтитры: {'включены' if subtitles_enabled else 'выключены'}."
+            )
+
             if is_youtube_worker:
                 await update.message.reply_text(
                     "🎬 Бот №3 выполняет задачу:\n"
                     "1. Скачивает разрешённое исходное видео.\n"
                     "2. Ищет интересный фрагмент.\n"
-                    "3. Создаёт вертикальный Shorts с русскими субтитрами.\n"
+                    "3. Создаёт вертикальный Shorts с выбранными настройками монтажа.\n"
                     "4. Загружает его на твой YouTube-канал."
                 )
             else:
