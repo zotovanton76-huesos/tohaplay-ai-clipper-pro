@@ -53,6 +53,114 @@ def worker_menu():
 
 
 
+
+
+STYLE_LABELS = {
+    "dynamic": "⚡ Динамичный",
+    "effects": "✨ С эффектами",
+    "cinematic": "🎬 Кинематографичный",
+    "clean": "🧼 Чистый минимализм",
+}
+
+
+def editing_preferences_menu(state):
+    selected_style = state.get("editing_style", "dynamic")
+    subtitles = bool(state.get("subtitles", True))
+
+    style_buttons = []
+    for key in ("dynamic", "effects", "cinematic", "clean"):
+        label = STYLE_LABELS[key]
+        if key == selected_style:
+            label = "✅ " + label
+        style_buttons.append(
+            InlineKeyboardButton(label, callback_data=f"edit:style:{key}")
+        )
+
+    return InlineKeyboardMarkup([
+        style_buttons[:2],
+        style_buttons[2:],
+        [InlineKeyboardButton(
+            "Субтитры: ✅ Включены" if subtitles else "Субтитры: ❌ Выключены",
+            callback_data="edit:subtitles"
+        )],
+        [InlineKeyboardButton("✍️ Свои пожелания", callback_data="edit:custom")],
+        [InlineKeyboardButton("✅ Продолжить", callback_data="edit:continue")],
+    ])
+
+
+async def show_editing_preferences(query, state):
+    style = STYLE_LABELS.get(state.get("editing_style", "dynamic"), STYLE_LABELS["dynamic"])
+    subtitles = "включены" if state.get("subtitles", True) else "выключены"
+    custom = state.get("custom_brief", "")
+    custom_line = f"\nСвои пожелания: {custom[:250]}" if custom else ""
+    await query.edit_message_text(
+        "🎨 Настрой монтаж перед отправкой ссылки.\n\n"
+        f"Стиль: {style}\n"
+        f"Субтитры: {subtitles}"
+        f"{custom_line}\n\n"
+        "Выбери стиль, включи или выключи субтитры. "
+        "Кнопка «Свои пожелания» позволит написать задачу обычными словами.",
+        reply_markup=editing_preferences_menu(state),
+    )
+
+
+async def continue_after_preferences(query, user_id, state):
+    worker_id = int(state["worker_id"])
+    if worker_id == 3:
+        state["step"] = "youtube_source"
+        await query.edit_message_text(
+            "✅ Настройки монтажа сохранены.\n\n"
+            "Отправь ссылку на YouTube-видео, на использование которого у тебя есть разрешение. "
+            "Я подготовлю Shorts с выбранным стилем и настройкой субтитров."
+        )
+    else:
+        state["step"] = "campaign"
+        await query.edit_message_text(
+            f"✅ Настройки монтажа сохранены для Бота №{worker_id}.\n\n"
+            "Теперь отправь ссылку на кампанию Prime Oracles."
+        )
+
+
+async def edit_preferences_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user_id = query.from_user.id
+    state = USER_STATE.get(user_id)
+
+    if not state or state.get("step") not in ("edit_preferences", "custom_edit"):
+        await query.edit_message_text("Сессия настроек устарела. Напиши /start и выбери обработчик заново.")
+        return
+
+    action = query.data or ""
+    if action.startswith("edit:style:"):
+        style = action.split(":")[-1]
+        if style not in STYLE_LABELS:
+            return
+        state["editing_style"] = style
+        state["step"] = "edit_preferences"
+        await show_editing_preferences(query, state)
+        return
+
+    if action == "edit:subtitles":
+        state["subtitles"] = not bool(state.get("subtitles", True))
+        await show_editing_preferences(query, state)
+        return
+
+    if action == "edit:custom":
+        state["step"] = "custom_edit"
+        await query.edit_message_text(
+            "✍️ Напиши своими словами, каким должен быть ролик.\n\n"
+            "Например: «Начни с самого смешного момента, делай быстрые склейки, "
+            "добавь крупные русские субтитры и не используй лишние эффекты».\n\n"
+            "Отправь одно сообщение с пожеланиями."
+        )
+        return
+
+    if action == "edit:continue":
+        await continue_after_preferences(query, user_id, state)
+        return
+
+
 def compress_video_for_telegram(video_path: Path) -> Path:
     """Re-encode oversized clips to stay below Telegram's cloud Bot API upload limit."""
     limit_bytes = 49 * 1024 * 1024
@@ -124,40 +232,39 @@ async def choose_worker(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     user_id = query.from_user.id
     data = query.data or ""
+
     if data == "workers:refresh":
         await query.edit_message_text(
             "📊 Статус трёх обработчиков:",
             reply_markup=worker_menu(),
         )
         return
-    if data.startswith("worker:"):
-        worker_id = int(data.split(":", 1)[1])
-        if worker_id not in WORKER_SEMAPHORES:
-            return
-        if worker_id == 3:
-            connected = await asyncio.to_thread(is_youtube_connected)
-            if not connected:
-                await query.edit_message_text(
-                    "📺 Для Бота №3 сначала подключи свой YouTube-канал.\n\n"
-                    "Введи команду /youtube_connect, пройди авторизацию Google, "
-                    "а затем снова выбери Бота №3."
-                )
-                return
-            USER_STATE[user_id] = {"step": "youtube_source", "worker_id": 3}
+
+    if not data.startswith("worker:"):
+        return
+
+    worker_id = int(data.split(":", 1)[1])
+    if worker_id not in WORKER_SEMAPHORES:
+        return
+
+    if worker_id == 3:
+        connected = await asyncio.to_thread(is_youtube_connected)
+        if not connected:
             await query.edit_message_text(
-                "✅ Выбран Бот №3 — YouTube Shorts.\n\n"
-                "Отправь ссылку на YouTube-видео, на использование и монтаж "
-                "которого у тебя есть разрешение. Я найду интересный фрагмент, "
-                "подготовлю вертикальный ролик с русскими субтитрами и опубликую его "
-                "на подключённом канале."
+                "📺 Для Бота №3 сначала подключи свой YouTube-канал.\n\n"
+                "Введи команду /youtube_connect, пройди авторизацию Google, "
+                "а затем снова выбери Бота №3."
             )
             return
 
-        USER_STATE[user_id] = {"step": "campaign", "worker_id": worker_id}
-        await query.edit_message_text(
-            f"✅ Выбран Бот №{worker_id} — TikTok.\n\n"
-            "Теперь отправь ссылку на кампанию Prime Oracles."
-        )
+    USER_STATE[user_id] = {
+        "step": "edit_preferences",
+        "worker_id": worker_id,
+        "editing_style": "dynamic",
+        "subtitles": True,
+        "custom_brief": "",
+    }
+    await show_editing_preferences(query, USER_STATE[user_id])
 
 
 async def create_and_send(update, user_id, state):
@@ -194,6 +301,23 @@ async def _process_and_send(update, user_id, state, worker_id):
         platform = "TikTok" if "tiktok" in campaign_text.lower() else "YouTube Shorts"
         subtitle_language = "original"
 
+    style = state.get("editing_style", "dynamic")
+    subtitles_enabled = bool(state.get("subtitles", True))
+    custom_brief = str(state.get("custom_brief", "")).strip()[:1800]
+
+    style_instructions = {
+        "dynamic": "Динамичный монтаж: сильный хук с первых секунд, быстрый темп, короткие смысловые планы и энергичная подача.",
+        "effects": "Монтаж с эффектами: выразительные переходы по смыслу, усиление контраста и цвета, подчёркнутые ключевые моменты; не закрывай объект эффектами.",
+        "cinematic": "Кинематографичный монтаж: плавная подача, аккуратный цвет, выразительный цельный фрагмент без резких лишних эффектов.",
+        "clean": "Чистый минималистичный монтаж: естественные цвета, простой кадр, без декоративных эффектов и лишних визуальных украшений.",
+    }
+    brief += "\\n\nСтиль монтажа: " + style_instructions.get(style, style_instructions["dynamic"])
+    if custom_brief:
+        brief += "\\n\nДополнительные пожелания пользователя: " + custom_brief
+
+    if not subtitles_enabled:
+        subtitle_language = "none"
+
     job_id = f"{user_id}_{uuid.uuid4().hex[:8]}"
 
     try:
@@ -228,6 +352,8 @@ async def _process_and_send(update, user_id, state, worker_id):
                 job_id,
                 campaign_text,
                 subtitle_language,
+                style,
+                subtitles_enabled,
             )
 
             if is_youtube_worker:
@@ -310,6 +436,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not state:
         await update.message.reply_text("Напиши /start и отправь ссылку на Prime Oracles.")
+        return
+
+    if state["step"] == "custom_edit":
+        if not message_text:
+            await update.message.reply_text("Напиши пожелания обычным текстом.")
+            return
+        state["custom_brief"] = message_text[:1800]
+        state["step"] = "edit_preferences"
+        await update.message.reply_text(
+            "✅ Пожелания сохранены. Можешь изменить настройки или продолжить.",
+            reply_markup=editing_preferences_menu(state),
+        )
         return
 
     if state["step"] == "youtube_source":
@@ -420,6 +558,7 @@ def main():
     application.add_handler(CommandHandler("youtube_connect", youtube_connect))
     application.add_handler(CommandHandler("youtube_status", youtube_status))
     application.add_handler(CallbackQueryHandler(choose_worker, pattern=r"^(worker:[123]|workers:refresh)$"))
+    application.add_handler(CallbackQueryHandler(edit_preferences_callback, pattern=r"^edit:(style:(dynamic|effects|cinematic|clean)|subtitles|custom|continue)$"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     start_oauth_callback_server()
     logger.info("TohaPlay AI Clipper PRO started")
