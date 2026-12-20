@@ -14,6 +14,12 @@ from telegram.ext import (
 
 from .config import settings
 from .pipeline import create_clip
+from .storage import (
+    claim_source,
+    init_storage,
+    mark_source_completed,
+    mark_source_failed,
+)
 from .prime_oracles import fetch_campaign, is_prime_oracles_campaign_url
 from .youtube_uploader import (
     create_authorization_url,
@@ -268,18 +274,43 @@ async def choose_worker(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def create_and_send(update, user_id, state):
-    # Keep this exact state object so an older job cannot clear a newer session.
+    # Reserve the source in PostgreSQL before queueing it. The unique source ID
+    # prevents duplicate jobs even across workers and Railway restarts.
     job_state = state
     worker_id = int(job_state.get("worker_id", 1))
+    try:
+        source_id = await asyncio.to_thread(
+            claim_source, job_state["source_url"], user_id, worker_id
+        )
+    except Exception:
+        logger.exception("Could not reserve source in persistent history")
+        await update.message.reply_text(
+            "❌ Не удалось проверить историю обработанных видео. "
+            "Подключи PostgreSQL к Railway через переменную DATABASE_URL, "
+            "после этого повтори задание."
+        )
+        return
+
+    if source_id is None:
+        if USER_STATE.get(user_id) is job_state:
+            USER_STATE.pop(user_id, None)
+        await update.message.reply_text(
+            "⛔ Это исходное видео уже обработано или сейчас обрабатывается. "
+            "Повторно создавать такой же ролик не буду. Отправь другое видео."
+        )
+        return
+
     WORKER_QUEUED[worker_id] += 1
     await update.message.reply_text(
         f"📥 Задание принято в очередь Бота №{worker_id}. "
         "Его результат придёт в этот чат."
     )
-    asyncio.create_task(_process_and_send(update, user_id, job_state, worker_id))
+    asyncio.create_task(
+        _process_and_send(update, user_id, job_state, worker_id, source_id)
+    )
 
 
-async def _process_and_send(update, user_id, state, worker_id):
+async def _process_and_send(update, user_id, state, worker_id, source_id):
     source_url = state["source_url"]
     campaign_text = state.get("campaign_text", "")
     is_youtube_worker = worker_id == 3
@@ -319,6 +350,7 @@ async def _process_and_send(update, user_id, state, worker_id):
         subtitle_language = "none"
 
     job_id = f"{user_id}_{uuid.uuid4().hex[:8]}"
+    source_completed = False
 
     try:
         async with WORKER_SEMAPHORES[worker_id]:
@@ -376,6 +408,8 @@ async def _process_and_send(update, user_id, state, worker_id):
                     selection["title"],
                     description,
                 )
+                await asyncio.to_thread(mark_source_completed, source_id)
+                source_completed = True
                 await update.message.reply_text(
                     "✅ YouTube Shorts опубликован!\n"
                     f"Название: {selection['title']}\n"
@@ -403,12 +437,19 @@ async def _process_and_send(update, user_id, state, worker_id):
                         caption=caption[:1000],
                         supports_streaming=True,
                     )
+                await asyncio.to_thread(mark_source_completed, source_id)
+                source_completed = True
                 await update.message.reply_text(
                     f"Готово для {platform}. Перед публикацией проверь остальные условия "
                     "кампании: описание, отметки, ссылку в профиле, сроки и требования к аккаунту."
                 )
     except Exception as error:
         logger.exception("Video processing failed")
+        if not source_completed:
+            try:
+                await asyncio.to_thread(mark_source_failed, source_id)
+            except Exception:
+                logger.exception("Could not mark source as failed in persistent history")
         if is_youtube_worker and "youtube" in str(error).lower():
             user_message = (
                 "Проверь подключение YouTube командой /youtube_status и настройки "
@@ -556,6 +597,7 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     if not settings.telegram_token:
         raise RuntimeError("Не задан TELEGRAM_BOT_TOKEN в Railway Variables.")
+    init_storage()
     application = Application.builder().token(settings.telegram_token).build()
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("bots", show_workers))

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 @dataclass
 class Settings:
     telegram_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    database_url: str = os.getenv("DATABASE_URL", "")
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
     openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
     youtube_cookies_base64: str = os.getenv("YOUTUBE_COOKIES_BASE64", "")
