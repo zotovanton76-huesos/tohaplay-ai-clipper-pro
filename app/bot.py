@@ -23,6 +23,10 @@ from .youtube_uploader import (
 )
 
 logging.basicConfig(level=logging.INFO)
+# httpx logs full Telegram Bot API URLs, which contain the bot token.
+# Keep these request URLs out of Railway logs.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 USER_STATE = {}
 WORKER_SEMAPHORES = {1: asyncio.Semaphore(1), 2: asyncio.Semaphore(1), 3: asyncio.Semaphore(1)}
