@@ -202,18 +202,18 @@ async def _process_and_send(update, user_id, state, worker_id):
 
             if is_youtube_worker:
                 await update.message.reply_text(
-                    "🎬 Бот №3 выполняет задачу:\\n"
-                    "1. Скачивает разрешённое исходное видео.\\n"
-                    "2. Ищет интересный фрагмент.\\n"
-                    "3. Создаёт вертикальный Shorts с русскими субтитрами.\\n"
+                    "🎬 Бот №3 выполняет задачу:\n"
+                    "1. Скачивает разрешённое исходное видео.\n"
+                    "2. Ищет интересный фрагмент.\n"
+                    "3. Создаёт вертикальный Shorts с русскими субтитрами.\n"
                     "4. Загружает его на твой YouTube-канал."
                 )
             else:
                 await update.message.reply_text(
-                    "🎬 Начинаю обработку по заданию Prime Oracles:\\n"
-                    "1. Скачиваю YouTube-видео.\\n"
-                    "2. Коротко проверяю видео и ищу перспективный момент.\\n"
-                    "3. Подробно распознаю только выбранный участок.\\n"
+                    "🎬 Начинаю обработку по заданию Prime Oracles:\n"
+                    "1. Скачиваю YouTube-видео.\n"
+                    "2. Коротко проверяю видео и ищу перспективный момент.\n"
+                    "3. Подробно распознаю только выбранный участок.\n"
                     "4. Создаю вертикальный ролик."
                 )
 
@@ -231,8 +231,8 @@ async def _process_and_send(update, user_id, state, worker_id):
                     "📤 Ролик готов. Загружаю его на YouTube Shorts..."
                 )
                 description = (
-                    f"{selection['reason']}\\n\\n"
-                    "Короткий ролик об игрушках.\\n"
+                    f"{selection['reason']}\n\n"
+                    "Короткий ролик об игрушках.\n"
                     "#Shorts #игрушки"
                 )
                 published_url = await asyncio.to_thread(
@@ -242,16 +242,16 @@ async def _process_and_send(update, user_id, state, worker_id):
                     description,
                 )
                 await update.message.reply_text(
-                    "✅ YouTube Shorts опубликован!\\n"
-                    f"Название: {selection['title']}\\n"
+                    "✅ YouTube Shorts опубликован!\n"
+                    f"Название: {selection['title']}\n"
                     f"Ссылка: {published_url}"
                 )
             else:
                 caption = (
-                    f"🤖 Обработчик: Бот №{worker_id}\\n"
-                    "🎉 Ролик готов!\\n"
-                    f"Название: {selection['title']}\\n"
-                    f"Фрагмент: {selection['start_seconds']}–{selection['end_seconds']} сек.\\n"
+                    f"🤖 Обработчик: Бот №{worker_id}\n"
+                    "🎉 Ролик готов!\n"
+                    f"Название: {selection['title']}\n"
+                    f"Фрагмент: {selection['start_seconds']}–{selection['end_seconds']} сек.\n"
                     f"Почему выбран: {selection['reason']}"
                 )
                 telegram_video = output
@@ -282,7 +282,7 @@ async def _process_and_send(update, user_id, state, worker_id):
         else:
             user_message = str(error)[:1000]
         await update.message.reply_text(
-            f"❌ Бот №{worker_id}: не удалось создать или опубликовать ролик.\\n{user_message}"
+            f"❌ Бот №{worker_id}: не удалось создать или опубликовать ролик.\n{user_message}"
         )
     finally:
         WORKER_ACTIVE[worker_id] = False
@@ -374,16 +374,16 @@ async def youtube_connect(update: Update, context: ContextTypes.DEFAULT_TYPE):
         authorization_url = await asyncio.to_thread(create_authorization_url)
     except Exception as error:
         await update.message.reply_text(
-            "❌ Подключение YouTube пока не настроено.\\n"
-            f"{str(error)[:700]}\\n\\n"
+            "❌ Подключение YouTube пока не настроено.\n"
+            f"{str(error)[:700]}\n\n"
             "Сначала добавь OAuth-переменные в Railway и настрой Google Cloud."
         )
         return
 
     await update.message.reply_text(
         "🔐 Для подключения YouTube открой ссылку ниже, войди в свой Google-аккаунт "
-        "и разреши TohaPlay загружать видео на твой канал.\\n\\n"
-        f"{authorization_url}\\n\\n"
+        "и разреши TohaPlay загружать видео на твой канал.\n\n"
+        f"{authorization_url}\n\n"
         "Пароль Google не отправляй в Telegram и никому не сообщай."
     )
 
