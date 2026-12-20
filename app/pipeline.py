@@ -22,9 +22,24 @@ def run_ffmpeg(command):
     )
 
     if result.returncode != 0:
-        raise RuntimeError(
-            "Ошибка FFmpeg: " + (result.stderr or "")[-2000:]
-        )
+        stderr = result.stderr or "(FFmpeg не вернул текст ошибки)"
+        logger = logging.getLogger(__name__)
+        logger.error("FFmpeg command failed (exit=%s): %s", result.returncode, command)
+        logger.error("Full FFmpeg stderr (last 8000 chars):\n%s", stderr[-8000:])
+
+        error_lines = [
+            line.strip()
+            for line in stderr.splitlines()
+            if any(
+                marker in line.lower()
+                for marker in (
+                    "error", "failed", "invalid", "unable", "cannot",
+                    "no such", "not found", "could not", "conversion failed"
+                )
+            )
+        ]
+        diagnostic = "\n".join(error_lines[-8:]) if error_lines else stderr[-1800:]
+        raise RuntimeError("Ошибка FFmpeg. Причина:\n" + diagnostic[-3000:])
 
 
 def download_source(url, job_dir):
@@ -611,13 +626,19 @@ def render_vertical(video, selection, output, segments):
         .replace("'", "\\'")
     )
 
+    # Normalize both branches to the same dimensions, frame rate, sample aspect
+    # ratio, and pixel format before overlay. Some AV1/60fps inputs otherwise
+    # fail while FFmpeg negotiates formats between the split branches.
     video_filter = (
         "[0:v]split=2[bg][fg];"
-        "[bg]scale=1080:1920:force_original_aspect_ratio=increase,"
-        "crop=1080:1920,boxblur=24:12,eq=brightness=-0.22[background];"
-        "[fg]scale=1080:1920:force_original_aspect_ratio=decrease[foreground];"
-        f"[background][foreground]overlay=(W-w)/2:(H-h)/2,"
-        f"ass='{subtitle_path}'[v]"
+        "[bg]scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,"
+        "crop=1080:1920,boxblur=24:12,eq=brightness=-0.22,"
+        "setsar=1,fps=30,format=yuv420p[background];"
+        "[fg]scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+        "setsar=1,fps=30,format=yuv420p[foreground];"
+        "[background][foreground]overlay=(W-w)/2:(H-h)/2:shortest=1,"
+        "setsar=1,format=yuv420p,"
+        f"ass='{subtitle_path}',fps=30[v]"
     )
 
     run_ffmpeg([
@@ -632,6 +653,8 @@ def render_vertical(video, selection, output, segments):
         "-c:v", "libx264",
         "-preset", "veryfast",
         "-crf", "21",
+        "-pix_fmt", "yuv420p",
+        "-r", "30",
         "-c:a", "aac",
         "-b:a", "160k",
         "-movflags", "+faststart",
