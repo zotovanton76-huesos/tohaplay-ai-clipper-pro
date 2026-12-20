@@ -606,18 +606,30 @@ def translate_segments_to_russian(segments, client):
     return translated_segments
 
 
-def render_vertical(video, selection, output, segments):
+def render_vertical(video, selection, output, segments,
+                    editing_style="dynamic", burn_subtitles=True):
     start = selection["start_seconds"]
     duration = selection["end_seconds"] - start
     subtitles_file = output.with_suffix(".ass")
-    create_ass_subtitles(segments, selection, subtitles_file)
 
-    subtitle_path = (
-        str(subtitles_file)
-        .replace("\\", "\\\\")
-        .replace(":", "\\:")
-        .replace("'", "\\'")
-    )
+    subtitle_filter = ""
+    if burn_subtitles:
+        create_ass_subtitles(segments, selection, subtitles_file)
+        subtitle_path = (
+            str(subtitles_file)
+            .replace("\\", "\\\\")
+            .replace(":", "\\:")
+            .replace("'", "\\'")
+        )
+        subtitle_filter = f",ass='{subtitle_path}'"
+
+    style_filters = {
+        "dynamic": "eq=contrast=1.10:saturation=1.16,unsharp=5:5:0.40",
+        "effects": "eq=contrast=1.16:saturation=1.28,unsharp=7:7:0.65,vignette=PI/5",
+        "cinematic": "eq=contrast=1.08:saturation=0.94:brightness=-0.01,vignette=PI/6",
+        "clean": "eq=contrast=1.02:saturation=1.02",
+    }
+    visual_filter = style_filters.get(editing_style, style_filters["dynamic"])
 
     # Keep FFmpeg's thread count small: Railway containers may report far more
     # host CPUs than their actual memory/CPU allocation.
@@ -641,7 +653,7 @@ def render_vertical(video, selection, output, segments):
         "-movflags", "+faststart",
     ]
 
-    # First attempt: the normal blurred-background vertical layout.
+    # First attempt: blurred vertical background and a fitted foreground frame.
     video_filter = (
         "[0:v]split=2[bg][fg];"
         "[bg]scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,"
@@ -651,7 +663,9 @@ def render_vertical(video, selection, output, segments):
         "setsar=1,fps=30,format=yuv420p[foreground];"
         "[background][foreground]overlay=(W-w)/2:(H-h)/2:shortest=1,"
         "setsar=1,format=yuv420p,"
-        f"ass='{subtitle_path}',fps=30[v]"
+        + visual_filter
+        + subtitle_filter
+        + ",fps=30[v]"
     )
 
     primary_command = (
@@ -670,18 +684,17 @@ def render_vertical(video, selection, output, segments):
         )
         output.unlink(missing_ok=True)
 
-    # Fallback: a single video filter chain without split/blur/overlay. It still
-    # creates a true 9:16 video and burns in the selected subtitles.
+    # Fallback: one low-memory filter chain. It retains the selected visual style
+    # and optionally burns in subtitles, but avoids split/blur/overlay.
     fallback_filter = (
         "scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,"
         "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,"
         "setsar=1,fps=30,"
-        f"ass='{subtitle_path}',format=yuv420p"
+        + visual_filter
+        + subtitle_filter
+        + ",format=yuv420p"
     )
-    fallback_command = (
-        common[:]
-        + ["-vf", fallback_filter, str(output)]
-    )
+    fallback_command = common[:] + ["-vf", fallback_filter, str(output)]
 
     try:
         run_ffmpeg(fallback_command)
@@ -692,6 +705,7 @@ def render_vertical(video, selection, output, segments):
             "Основная причина: "
             + str(fallback_error)[-2800:]
         ) from fallback_error
+
 
 def get_video_duration(video):
     result = subprocess.run(
@@ -717,7 +731,8 @@ def get_video_duration(video):
     return duration
 
 
-def create_clip(source_url, brief, job_id, campaign_text="", subtitle_language="original"):
+def create_clip(source_url, brief, job_id, campaign_text="", subtitle_language="original",
+                editing_style="dynamic", subtitles_enabled=True):
     if not settings.openai_api_key:
         raise RuntimeError("Не задан OPENAI_API_KEY.")
 
@@ -798,10 +813,19 @@ def create_clip(source_url, brief, job_id, campaign_text="", subtitle_language="
         and float(segment.get("end", 0)) > selection["start_seconds"]
     ]
 
-    if subtitle_language == "ru":
+    if not subtitles_enabled or subtitle_language == "none":
+        render_segments = []
+    elif subtitle_language == "ru":
         render_segments = translate_segments_to_russian(render_segments, client)
 
     output = job_dir / "final_short.mp4"
-    render_vertical(video, selection, output, render_segments)
+    render_vertical(
+        video,
+        selection,
+        output,
+        render_segments,
+        editing_style=editing_style,
+        burn_subtitles=subtitles_enabled,
+    )
     return output, selection
 
