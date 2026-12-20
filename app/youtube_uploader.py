@@ -147,7 +147,6 @@ def upload_youtube_short(video_path, title, description=None):
             "description": clean_description,
             "tags": ["Shorts", "игрушки", "детские видео"],
             "categoryId": "24",
-            "defaultLanguage": "ru",
         },
         "status": {
             "privacyStatus": "public",
