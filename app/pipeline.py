@@ -469,6 +469,7 @@ def select_highlight(transcript, brief, client, campaign_text="",
 
 Не выдумывай события и не добавляй информацию,
 которой нет в расшифровке.
+Название и объяснение выбранного момента пиши на русском языке.
 
 Временные метки возле фраз указывают время в исходном видео.
 {sampling_instruction}
@@ -531,6 +532,70 @@ def select_highlight(transcript, brief, client, campaign_text="",
         "title": str(data.get("title", "Short"))[:100],
         "reason": str(data.get("reason", ""))[:500]
     }
+
+
+def translate_segments_to_russian(segments, client):
+    """Translate only the selected clip subtitles into natural Russian."""
+    if not segments:
+        return segments
+
+    translated_segments = []
+    batch_size = 35
+
+    for offset in range(0, len(segments), batch_size):
+        batch = segments[offset:offset + batch_size]
+        source_texts = [str(segment.get("text", "")) for segment in batch]
+
+        response = client.chat.completions.create(
+            model=settings.openai_model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "Ты профессиональный переводчик субтитров. "
+                        "Переводи реплики на естественный русский язык. "
+                        "Если фраза уже на русском, сохрани её смысл и формулировку. "
+                        "Сохраняй имена, названия игрушек и брендов. "
+                        "Не добавляй факты, пояснения или английский перевод. "
+                        "Верни JSON-объект с массивом translations той же длины и порядка."
+                    )
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {"texts": source_texts},
+                        ensure_ascii=False
+                    )
+                }
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.2
+        )
+
+        try:
+            data = json.loads(response.choices[0].message.content)
+            translations = data.get("translations")
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise RuntimeError(
+                "Не удалось подготовить русские субтитры для YouTube Shorts."
+            ) from exc
+
+        if not isinstance(translations, list) or len(translations) != len(batch):
+            raise RuntimeError(
+                "Переводчик вернул неполный список субтитров. "
+                "Повтори обработку ролика."
+            )
+
+        for segment, translated in zip(batch, translations):
+            text = str(translated).strip()
+            if not text:
+                text = str(segment.get("text", "")).strip()
+            translated_segments.append({
+                **segment,
+                "text": text
+            })
+
+    return translated_segments
 
 
 def render_vertical(video, selection, output, segments):
@@ -598,7 +663,7 @@ def get_video_duration(video):
     return duration
 
 
-def create_clip(source_url, brief, job_id, campaign_text=""):
+def create_clip(source_url, brief, job_id, campaign_text="", subtitle_language="original"):
     if not settings.openai_api_key:
         raise RuntimeError("Не задан OPENAI_API_KEY.")
 
@@ -672,6 +737,11 @@ def create_clip(source_url, brief, job_id, campaign_text=""):
                 (detail_end - detail_start) / 60.0,
                 sampled_minutes + (detail_end - detail_start) / 60.0
             )
+
+    if subtitle_language == "ru":
+        transcript_data["segments"] = translate_segments_to_russian(
+            transcript_data["segments"], client
+        )
 
     output = job_dir / "final_short.mp4"
     render_vertical(video, selection, output, transcript_data["segments"])
