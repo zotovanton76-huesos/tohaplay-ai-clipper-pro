@@ -738,12 +738,16 @@ def create_clip(source_url, brief, job_id, campaign_text="", subtitle_language="
                 sampled_minutes + (detail_end - detail_start) / 60.0
             )
 
+    render_segments = [
+        segment for segment in transcript_data["segments"]
+        if float(segment.get("start", 0)) < selection["end_seconds"]
+        and float(segment.get("end", 0)) > selection["start_seconds"]
+    ]
+
     if subtitle_language == "ru":
-        transcript_data["segments"] = translate_segments_to_russian(
-            transcript_data["segments"], client
-        )
+        render_segments = translate_segments_to_russian(render_segments, client)
 
     output = job_dir / "final_short.mp4"
-    render_vertical(video, selection, output, transcript_data["segments"])
+    render_vertical(video, selection, output, render_segments)
     return output, selection
 
