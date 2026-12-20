@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 YOUTUBE_UPLOAD_SCOPE = "https://www.googleapis.com/auth/youtube.upload"
 SCOPES = [YOUTUBE_UPLOAD_SCOPE]
-_PENDING_STATES = set()
+_PENDING_AUTH = {}  # state -> PKCE code_verifier; kept only until callback
 _PENDING_LOCK = threading.Lock()
 _HTTP_SERVER = None
 
@@ -53,6 +53,7 @@ def create_authorization_url():
         _client_config(),
         scopes=SCOPES,
         state=state,
+        autogenerate_code_verifier=True,
     )
     flow.redirect_uri = settings.youtube_redirect_uri
     url, _ = flow.authorization_url(
@@ -60,8 +61,15 @@ def create_authorization_url():
         include_granted_scopes="true",
         prompt="consent",
     )
+
+    # Google requires the original PKCE verifier when the authorization code
+    # is exchanged. Keep it server-side, keyed by the CSRF state, never in URLs.
+    code_verifier = flow.code_verifier
+    if not code_verifier:
+        raise RuntimeError("Google OAuth did not generate a PKCE code verifier.")
+
     with _PENDING_LOCK:
-        _PENDING_STATES.add(state)
+        _PENDING_AUTH[state] = code_verifier
     return url
 
 
@@ -79,17 +87,20 @@ def _save_credentials(credentials):
 
 def complete_authorization(code, state):
     with _PENDING_LOCK:
-        if not state or state not in _PENDING_STATES:
-            raise RuntimeError(
-                "Ссылка авторизации устарела или уже использована. "
-                "Вернись в Telegram и снова выполни /youtube_connect."
-            )
-        _PENDING_STATES.remove(state)
+        code_verifier = _PENDING_AUTH.pop(state, None) if state else None
+
+    if not code_verifier:
+        raise RuntimeError(
+            "Не найден PKCE verifier для этой OAuth-сессии. "
+            "Запусти /youtube_connect заново и заверши авторизацию в том же процессе."
+        )
 
     flow = Flow.from_client_config(
         _client_config(),
         scopes=SCOPES,
         state=state,
+        code_verifier=code_verifier,
+        autogenerate_code_verifier=False,
     )
     flow.redirect_uri = settings.youtube_redirect_uri
     flow.fetch_token(code=code)
