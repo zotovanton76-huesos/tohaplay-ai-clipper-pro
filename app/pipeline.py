@@ -12,6 +12,7 @@ import yt_dlp
 from openai import OpenAI
 
 from .config import settings
+from .banner import download_banner, apply_banner_overlay
 
 
 def run_ffmpeg(command):
@@ -775,7 +776,7 @@ def _choose_distinct(transcript, brief, client, campaign_text, excluded_ranges,
 
 def create_clips(source_url, brief, job_id, campaign_text="", subtitle_language="original",
                  editing_style="dynamic", subtitles_enabled=True, clip_count=1,
-                 excluded_ranges=None):
+                 excluded_ranges=None, banner_url=None):
     if not settings.openai_api_key:
         raise RuntimeError("Не задан OPENAI_API_KEY.")
 
@@ -785,6 +786,7 @@ def create_clips(source_url, brief, job_id, campaign_text="", subtitle_language=
     job_dir = Path(settings.work_dir) / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     video = download_source(source_url, job_dir)
+    banner_path = download_banner(banner_url, job_dir) if banner_url else None
     logger = logging.getLogger(__name__)
     duration = get_video_duration(video)
     source_minutes = duration / 60.0
@@ -844,6 +846,8 @@ def create_clips(source_url, brief, job_id, campaign_text="", subtitle_language=
         output = job_dir / f"final_short_{index:02d}.mp4"
         render_vertical(video, selection, output, render_segments,
                         editing_style=editing_style, burn_subtitles=subtitles_enabled)
+        if banner_path:
+            apply_banner_overlay(output, banner_path, campaign_text)
         outputs.append((output, selection))
 
     if not outputs:
