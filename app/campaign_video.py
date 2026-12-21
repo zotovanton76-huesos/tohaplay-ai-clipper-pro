@@ -122,7 +122,7 @@ def insert_campaign_video(main_video, ad_video):
 
     graph = (
         f"[0:v]trim=start=0:end={insert_at:.3f},setpts=PTS-STARTPTS[vb];"
-        f"[1:v]scale=1080:1920:force_original_aspect_ratio=decrease,"
+        f"[1:v]scale=900:1500:force_original_aspect_ratio=decrease,"
         "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=30,"
         "format=yuv420p,setpts=PTS-STARTPTS[va];"
         f"[0:v]trim=start={insert_at:.3f},setpts=PTS-STARTPTS[vc];"
