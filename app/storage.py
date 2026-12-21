@@ -21,6 +21,20 @@ CREATE TABLE IF NOT EXISTS clipper_processed_sources (
 )
 """
 
+CREATE_CLIPS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS clipper_processed_clips (
+    id BIGSERIAL PRIMARY KEY,
+    source_id TEXT NOT NULL,
+    start_seconds INTEGER NOT NULL,
+    end_seconds INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'completed'
+        CHECK (status IN ('processing', 'completed', 'failed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    completed_at TIMESTAMPTZ,
+    UNIQUE (source_id, start_seconds, end_seconds)
+)
+"""
+
 
 def _database_url():
     if not settings.database_url:
@@ -70,6 +84,7 @@ def init_storage():
     with _connect() as connection:
         with connection.cursor() as cursor:
             cursor.execute(CREATE_TABLE_SQL)
+            cursor.execute(CREATE_CLIPS_TABLE_SQL)
     logger.info("Persistent processed-video history is ready.")
     return True
 
@@ -87,7 +102,7 @@ def claim_source(source_url, user_id, worker_id):
         worker_id = EXCLUDED.worker_id,
         updated_at = NOW(),
         completed_at = NULL
-    WHERE clipper_processed_sources.status = 'failed'
+    WHERE clipper_processed_sources.status IN ('failed', 'completed')
        OR (
             clipper_processed_sources.status = 'processing'
             AND clipper_processed_sources.updated_at < NOW() - INTERVAL '6 hours'
@@ -126,4 +141,37 @@ def mark_source_failed(source_id):
                 WHERE source_id = %s AND status = 'processing'
                 """,
                 (source_id,),
+            )
+
+
+def get_completed_ranges(source_id):
+    with _connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT start_seconds, end_seconds
+                FROM clipper_processed_clips
+                WHERE source_id = %s AND status = 'completed'
+                ORDER BY start_seconds
+                """,
+                (source_id,),
+            )
+            return [
+                {"start_seconds": int(row[0]), "end_seconds": int(row[1])}
+                for row in cursor.fetchall()
+            ]
+
+
+def mark_clip_completed(source_id, start_seconds, end_seconds):
+    with _connect() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO clipper_processed_clips
+                    (source_id, start_seconds, end_seconds, status, completed_at)
+                VALUES (%s, %s, %s, 'completed', NOW())
+                ON CONFLICT (source_id, start_seconds, end_seconds)
+                DO UPDATE SET status = 'completed', completed_at = NOW()
+                """,
+                (source_id, int(start_seconds), int(end_seconds)),
             )

@@ -445,7 +445,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def select_highlight(transcript, brief, client, campaign_text="",
-                     allowed_range=None, sparse_samples=False):
+                     allowed_range=None, sparse_samples=False, excluded_ranges=None):
     range_instruction = ""
     if allowed_range is not None:
         range_instruction = (
@@ -461,6 +461,18 @@ def select_highlight(transcript, brief, client, campaign_text="",
 момент по содержанию образцов. Выбери область вокруг найденного момента;
 следом эта область будет распознана полностью и выбор будет уточнён.
 """
+
+    excluded_ranges = excluded_ranges or []
+    exclusion_instruction = ""
+    if excluded_ranges:
+        ranges_text = ", ".join(
+            f"{int(item['start_seconds'])}–{int(item['end_seconds'])} сек."
+            for item in excluded_ranges
+        )
+        exclusion_instruction = (
+            "\nОБЯЗАТЕЛЬНО: не выбирай фрагменты, пересекающиеся с уже использованными "
+            f"диапазонами: {ranges_text}. Найди другой самостоятельный момент."
+        )
 
     prompt = f"""
 Ты профессиональный монтажёр коротких вертикальных видео.
@@ -482,6 +494,7 @@ def select_highlight(transcript, brief, client, campaign_text="",
 Временные метки возле фраз указывают время в исходном видео.
 {sampling_instruction}
 {range_instruction}
+{exclusion_instruction}
 
 Верни только JSON:
 
@@ -731,101 +744,110 @@ def get_video_duration(video):
     return duration
 
 
-def create_clip(source_url, brief, job_id, campaign_text="", subtitle_language="original",
-                editing_style="dynamic", subtitles_enabled=True):
+def _selection_overlaps(selection, ranges):
+    start = int(selection["start_seconds"])
+    end = int(selection["end_seconds"])
+    for item in ranges:
+        old_start = int(item["start_seconds"])
+        old_end = int(item["end_seconds"])
+        overlap = max(0, min(end, old_end) - max(start, old_start))
+        shorter = max(1, min(end - start, old_end - old_start))
+        if overlap / shorter >= 0.25:
+            return True
+    return False
+
+
+def _choose_distinct(transcript, brief, client, campaign_text, excluded_ranges,
+                     allowed_range=None, sparse_samples=False):
+    for _ in range(4):
+        selection = select_highlight(
+            transcript, brief, client, campaign_text,
+            allowed_range=allowed_range, sparse_samples=sparse_samples,
+            excluded_ranges=excluded_ranges,
+        )
+        if not _selection_overlaps(selection, excluded_ranges):
+            return selection
+    raise RuntimeError(
+        "В исходном видео не удалось найти достаточно разных фрагментов без повторов. "
+        "Уменьши количество роликов или выбери более длинное видео."
+    )
+
+
+def create_clips(source_url, brief, job_id, campaign_text="", subtitle_language="original",
+                 editing_style="dynamic", subtitles_enabled=True, clip_count=1,
+                 excluded_ranges=None):
     if not settings.openai_api_key:
         raise RuntimeError("Не задан OPENAI_API_KEY.")
 
+    clip_count = max(1, min(10, int(clip_count)))
+    excluded_ranges = list(excluded_ranges or [])
     client = OpenAI(api_key=settings.openai_api_key)
     job_dir = Path(settings.work_dir) / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
-
     video = download_source(source_url, job_dir)
     logger = logging.getLogger(__name__)
     duration = get_video_duration(video)
     source_minutes = duration / 60.0
+    selections = []
 
-    # Short sources get a full transcript. Long sources get a sparse scout pass
-    # followed by a detailed transcript of only the promising neighborhood.
     if source_minutes <= 15:
-        logger.info(
-            "Short source: using complete transcription (%.1f minutes).",
-            source_minutes
-        )
         transcript_data = transcribe_video(video, job_dir, client)
-        selection = select_highlight(
-            transcript_data["text"], brief, client, campaign_text,
-            allowed_range=(0, int(duration))
-        )
-    else:
-        scout_data = transcribe_scout_video(video, job_dir, client)
-        sampled_minutes = scout_data["sampled_seconds"] / 60.0
-
-        if not scout_data["text"].strip():
-            logger.warning(
-                "Scout pass found no speech; falling back to full transcription."
-            )
-            transcript_data = transcribe_video(video, job_dir, client)
-            selection = select_highlight(
-                transcript_data["text"], brief, client, campaign_text,
+        for _ in range(clip_count):
+            selection = _choose_distinct(
+                transcript_data["text"], brief, client, campaign_text, excluded_ranges,
                 allowed_range=(0, int(duration))
             )
-        else:
-            logger.info(
-                "Long source scout: source=%.1f min, sampled=%.1f min.",
-                source_minutes, sampled_minutes
-            )
-            candidate = select_highlight(
-                scout_data["text"], brief, client, campaign_text,
-                allowed_range=(0, int(duration)),
-                sparse_samples=True
-            )
-
-            detail_padding = 90
-            detail_start = max(0, candidate["start_seconds"] - detail_padding)
-            detail_end = min(
-                int(duration),
-                candidate["end_seconds"] + detail_padding
-            )
-
-            transcript_data = transcribe_video_range(
-                video, job_dir, client, detail_start, detail_end
-            )
-            if not transcript_data["text"].strip():
-                raise RuntimeError(
-                    "Не удалось распознать речь в выбранном фрагменте. "
-                    "Попробуй другое исходное видео."
+            selections.append((selection, transcript_data))
+            excluded_ranges.append({"start_seconds": selection["start_seconds"], "end_seconds": selection["end_seconds"]})
+    else:
+        scout_data = transcribe_scout_video(video, job_dir, client)
+        if not scout_data["text"].strip():
+            transcript_data = transcribe_video(video, job_dir, client)
+            for _ in range(clip_count):
+                selection = _choose_distinct(
+                    transcript_data["text"], brief, client, campaign_text, excluded_ranges,
+                    allowed_range=(0, int(duration))
                 )
+                selections.append((selection, transcript_data))
+                excluded_ranges.append({"start_seconds": selection["start_seconds"], "end_seconds": selection["end_seconds"]})
+        else:
+            for _ in range(clip_count):
+                candidate = _choose_distinct(
+                    scout_data["text"], brief, client, campaign_text, excluded_ranges,
+                    allowed_range=(0, int(duration)), sparse_samples=True
+                )
+                detail_padding = 90
+                detail_start = max(0, candidate["start_seconds"] - detail_padding)
+                detail_end = min(int(duration), candidate["end_seconds"] + detail_padding)
+                detail_data = transcribe_video_range(video, job_dir, client, detail_start, detail_end)
+                if not detail_data["text"].strip():
+                    excluded_ranges.append({"start_seconds": candidate["start_seconds"], "end_seconds": candidate["end_seconds"]})
+                    continue
+                selection = _choose_distinct(
+                    detail_data["text"], brief, client, campaign_text, excluded_ranges,
+                    allowed_range=(detail_start, detail_end)
+                )
+                selections.append((selection, detail_data))
+                excluded_ranges.append({"start_seconds": selection["start_seconds"], "end_seconds": selection["end_seconds"]})
 
-            selection = select_highlight(
-                transcript_data["text"], brief, client, campaign_text,
-                allowed_range=(detail_start, detail_end)
-            )
-            logger.info(
-                "Detailed transcription: %.1f minutes; total sampled audio: %.1f minutes.",
-                (detail_end - detail_start) / 60.0,
-                sampled_minutes + (detail_end - detail_start) / 60.0
-            )
+    outputs = []
+    for index, (selection, clip_transcript_data) in enumerate(selections, start=1):
+        render_segments = [
+            segment for segment in clip_transcript_data["segments"]
+            if float(segment.get("start", 0)) < selection["end_seconds"]
+            and float(segment.get("end", 0)) > selection["start_seconds"]
+        ]
+        if not subtitles_enabled or subtitle_language == "none":
+            render_segments = []
+        elif subtitle_language == "ru":
+            render_segments = translate_segments_to_russian(render_segments, client)
+        output = job_dir / f"final_short_{index:02d}.mp4"
+        render_vertical(video, selection, output, render_segments,
+                        editing_style=editing_style, burn_subtitles=subtitles_enabled)
+        outputs.append((output, selection))
 
-    render_segments = [
-        segment for segment in transcript_data["segments"]
-        if float(segment.get("start", 0)) < selection["end_seconds"]
-        and float(segment.get("end", 0)) > selection["start_seconds"]
-    ]
-
-    if not subtitles_enabled or subtitle_language == "none":
-        render_segments = []
-    elif subtitle_language == "ru":
-        render_segments = translate_segments_to_russian(render_segments, client)
-
-    output = job_dir / "final_short.mp4"
-    render_vertical(
-        video,
-        selection,
-        output,
-        render_segments,
-        editing_style=editing_style,
-        burn_subtitles=subtitles_enabled,
-    )
-    return output, selection
-
+    if not outputs:
+        raise RuntimeError("Не удалось найти новые уникальные фрагменты. Попробуй другое видео.")
+    if len(outputs) < clip_count:
+        logger.warning("Only %d of %d requested distinct clips were found.", len(outputs), clip_count)
+    return outputs

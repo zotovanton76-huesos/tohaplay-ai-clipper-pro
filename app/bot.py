@@ -13,12 +13,14 @@ from telegram.ext import (
 )
 
 from .config import settings
-from .pipeline import create_clip
+from .pipeline import create_clips
 from .storage import (
     claim_source,
     init_storage,
     mark_source_completed,
     mark_source_failed,
+    get_completed_ranges,
+    mark_clip_completed,
 )
 from .prime_oracles import fetch_campaign, is_prime_oracles_campaign_url
 from .youtube_uploader import (
@@ -89,6 +91,10 @@ def editing_preferences_menu(state):
             "Субтитры: ✅ Включены" if subtitles else "Субтитры: ❌ Выключены",
             callback_data="edit:subtitles"
         )],
+        [InlineKeyboardButton(
+            f"🎞 Количество роликов: {int(state.get('clip_count', 1))}",
+            callback_data="edit:count"
+        )],
         [InlineKeyboardButton("✍️ Свои пожелания", callback_data="edit:custom")],
         [InlineKeyboardButton("✅ Продолжить", callback_data="edit:continue")],
     ])
@@ -102,9 +108,10 @@ async def show_editing_preferences(query, state):
     await query.edit_message_text(
         "🎨 Настрой монтаж перед отправкой ссылки.\n\n"
         f"Стиль: {style}\n"
-        f"Субтитры: {subtitles}"
+        f"Субтитры: {subtitles}\n"
+        f"Количество роликов: {int(state.get('clip_count', 1))}"
         f"{custom_line}\n\n"
-        "Выбери стиль, включи или выключи субтитры. "
+        "Выбери стиль, субтитры и количество роликов. "
         "Кнопка «Свои пожелания» позволит написать задачу обычными словами.",
         reply_markup=editing_preferences_menu(state),
     )
@@ -133,7 +140,7 @@ async def edit_preferences_callback(update: Update, context: ContextTypes.DEFAUL
     user_id = query.from_user.id
     state = USER_STATE.get(user_id)
 
-    if not state or state.get("step") not in ("edit_preferences", "custom_edit"):
+    if not state or state.get("step") not in ("edit_preferences", "custom_edit", "count_edit"):
         await query.edit_message_text("Сессия настроек устарела. Напиши /start и выбери обработчик заново.")
         return
 
@@ -150,6 +157,14 @@ async def edit_preferences_callback(update: Update, context: ContextTypes.DEFAUL
     if action == "edit:subtitles":
         state["subtitles"] = not bool(state.get("subtitles", True))
         await show_editing_preferences(query, state)
+        return
+
+    if action == "edit:count":
+        state["step"] = "count_edit"
+        await query.edit_message_text(
+            "🎞 Сколько разных роликов сделать из одной ссылки?\n"
+            "Напиши число от 1 до 10."
+        )
         return
 
     if action == "edit:custom":
@@ -269,13 +284,13 @@ async def choose_worker(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "editing_style": "dynamic",
         "subtitles": True,
         "custom_brief": "",
+        "clip_count": 1,
     }
     await show_editing_preferences(query, USER_STATE[user_id])
 
 
 async def create_and_send(update, user_id, state):
-    # Reserve the source in PostgreSQL before queueing it. The unique source ID
-    # prevents duplicate jobs even across workers and Railway restarts.
+    # Reserve one batch; clip time ranges are tracked separately.
     job_state = state
     worker_id = int(job_state.get("worker_id", 1))
     try:
@@ -295,8 +310,8 @@ async def create_and_send(update, user_id, state):
         if USER_STATE.get(user_id) is job_state:
             USER_STATE.pop(user_id, None)
         await update.message.reply_text(
-            "⛔ Это исходное видео уже обработано или сейчас обрабатывается. "
-            "Повторно создавать такой же ролик не буду. Отправь другое видео."
+            "⛔ Это видео уже обрабатывается другим заданием. "
+            "Дождись завершения и повтори запрос для новых фрагментов."
         )
         return
 
@@ -351,6 +366,7 @@ async def _process_and_send(update, user_id, state, worker_id, source_id):
 
     job_id = f"{user_id}_{uuid.uuid4().hex[:8]}"
     source_completed = False
+    clip_count = max(1, min(10, int(state.get("clip_count", 1))))
 
     try:
         async with WORKER_SEMAPHORES[worker_id]:
@@ -382,67 +398,32 @@ async def _process_and_send(update, user_id, state, worker_id, source_id):
                     "4. Создаю вертикальный ролик."
                 )
 
-            output, selection = await asyncio.to_thread(
-                create_clip,
-                source_url,
-                brief,
-                job_id,
-                campaign_text,
-                subtitle_language,
-                style,
-                subtitles_enabled,
-            )
+            previous_ranges = await asyncio.to_thread(get_completed_ranges, source_id)
+            clips = await asyncio.to_thread(create_clips, source_url, brief, job_id, campaign_text, subtitle_language, style, subtitles_enabled, clip_count, previous_ranges)
+            await update.message.reply_text(f"🎞 Найдено новых фрагментов: {len(clips)} из {clip_count}. Отправляю по очереди.")
+            for clip_number, (output, selection) in enumerate(clips, start=1):
+                if is_youtube_worker:
+                    description = f"{selection['reason']}\n\nКороткий ролик об игрушках.\n#Shorts #игрушки"
+                    published_url = await asyncio.to_thread(upload_youtube_short, output, selection["title"], description)
+                    await asyncio.to_thread(mark_clip_completed, source_id, selection["start_seconds"], selection["end_seconds"])
+                    await update.message.reply_text(f"✅ Shorts {clip_number}/{len(clips)} опубликован: {published_url}")
+                else:
+                    caption = (f"🤖 Бот №{worker_id} | Ролик {clip_number}/{len(clips)}\n"
+                               f"Название: {selection['title']}\n"
+                               f"Фрагмент: {selection['start_seconds']}–{selection['end_seconds']} сек.\n"
+                               f"Почему выбран: {selection['reason']}")
+                    telegram_video = output
+                    if output.stat().st_size > 49 * 1024 * 1024:
+                        telegram_video = await asyncio.to_thread(compress_video_for_telegram, output)
+                    with telegram_video.open("rb") as video_file:
+                        await update.message.reply_video(video=video_file, caption=caption[:1000], supports_streaming=True)
+                    await asyncio.to_thread(mark_clip_completed, source_id, selection["start_seconds"], selection["end_seconds"])
+            await asyncio.to_thread(mark_source_completed, source_id)
+            source_completed = True
+            await update.message.reply_text(f"✅ Отправлено роликов: {len(clips)} из {clip_count}. Уже использованные фрагменты сохраняются.")
+            if not is_youtube_worker:
+                await update.message.reply_text(f"Проверь требования кампании {platform} перед публикацией.")
 
-            if is_youtube_worker:
-                await update.message.reply_text(
-                    "📤 Ролик готов. Загружаю его на YouTube Shorts..."
-                )
-                description = (
-                    f"{selection['reason']}\n\n"
-                    "Короткий ролик об игрушках.\n"
-                    "#Shorts #игрушки"
-                )
-                published_url = await asyncio.to_thread(
-                    upload_youtube_short,
-                    output,
-                    selection["title"],
-                    description,
-                )
-                await asyncio.to_thread(mark_source_completed, source_id)
-                source_completed = True
-                await update.message.reply_text(
-                    "✅ YouTube Shorts опубликован!\n"
-                    f"Название: {selection['title']}\n"
-                    f"Ссылка: {published_url}"
-                )
-            else:
-                caption = (
-                    f"🤖 Обработчик: Бот №{worker_id}\n"
-                    "🎉 Ролик готов!\n"
-                    f"Название: {selection['title']}\n"
-                    f"Фрагмент: {selection['start_seconds']}–{selection['end_seconds']} сек.\n"
-                    f"Почему выбран: {selection['reason']}"
-                )
-                telegram_video = output
-                if output.stat().st_size > 49 * 1024 * 1024:
-                    await update.message.reply_text(
-                        "📦 Ролик готов, но файл большой. Уменьшаю размер для отправки в Telegram..."
-                    )
-                    telegram_video = await asyncio.to_thread(
-                        compress_video_for_telegram, output
-                    )
-                with telegram_video.open("rb") as video_file:
-                    await update.message.reply_video(
-                        video=video_file,
-                        caption=caption[:1000],
-                        supports_streaming=True,
-                    )
-                await asyncio.to_thread(mark_source_completed, source_id)
-                source_completed = True
-                await update.message.reply_text(
-                    f"Готово для {platform}. Перед публикацией проверь остальные условия "
-                    "кампании: описание, отметки, ссылку в профиле, сроки и требования к аккаунту."
-                )
     except Exception as error:
         logger.exception("Video processing failed")
         if not source_completed:
@@ -482,6 +463,23 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not state:
         await update.message.reply_text("Напиши /start и отправь ссылку на Prime Oracles.")
+        return
+
+    if state["step"] == "count_edit":
+        try:
+            clip_count = int(message_text)
+        except ValueError:
+            await update.message.reply_text("Напиши целое число от 1 до 10.")
+            return
+        if not 1 <= clip_count <= 10:
+            await update.message.reply_text("Можно выбрать от 1 до 10 роликов.")
+            return
+        state["clip_count"] = clip_count
+        state["step"] = "edit_preferences"
+        await update.message.reply_text(
+            f"✅ Буду делать {clip_count} разных роликов из одной ссылки.",
+            reply_markup=editing_preferences_menu(state),
+        )
         return
 
     if state["step"] == "custom_edit":
