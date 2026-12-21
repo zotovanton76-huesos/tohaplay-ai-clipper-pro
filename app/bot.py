@@ -96,7 +96,7 @@ def editing_preferences_menu(state):
             callback_data="edit:count"
         )],
         [InlineKeyboardButton(
-            "🎬 Видео XGOD: добавлено" if state.get("banner_url") else "🎬 Видео XGOD: не задан",
+            "🖼 Баннер: добавлен" if state.get("banner_url") else "🖼 Баннер: не задан",
             callback_data="edit:banner"
         )],
         [InlineKeyboardButton("✍️ Свои пожелания", callback_data="edit:custom")],
@@ -114,9 +114,9 @@ async def show_editing_preferences(query, state):
         f"Стиль: {style}\n"
         f"Субтитры: {subtitles}\n"
         f"Количество роликов: {int(state.get('clip_count', 1))}\n"
-        f"Видео XGOD: {'добавлено' if state.get('banner_url') else 'не задан'}"
+        f"Баннер: {'добавлен' if state.get('banner_url') else 'не задан'}"
         f"{custom_line}\n\n"
-        "Выбери стиль, субтитры, количество роликов и при необходимости добавь ссылку на папку с рекламным видео XGOD. "
+        "Выбери стиль, субтитры, количество роликов и при необходимости добавь ссылку на рекламный баннер или рекламное видео. "
         "Кнопка «Свои пожелания» позволит написать задачу обычными словами.",
         reply_markup=editing_preferences_menu(state),
     )
@@ -482,17 +482,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             state.pop("banner_url", None)
             state["step"] = "edit_preferences"
             await update.message.reply_text(
-                "✅ Рекламная вставка отключена. Видео будут создаваться без неё.",
+                "✅ Баннер отключён. Видео будут создаваться без него.",
                 reply_markup=editing_preferences_menu(state),
             )
             return
         if not is_valid_url(message_text):
-            await update.message.reply_text("Пришли ссылку на папку Google Drive с http:// или https://.")
+            await update.message.reply_text("Пришли ссылку на баннер или рекламное видео с http:// или https://.")
             return
         state["banner_url"] = message_text
         state["step"] = "edit_preferences"
         await update.message.reply_text(
-            "✅ Ссылка на папку XGOD сохранена. Полная рекламная видеовставка будет добавлена в каждый ролик.",
+            "✅ Ссылка на рекламный материал сохранена. Бот применит требования Prime Oracles при монтаже.",
             reply_markup=editing_preferences_menu(state),
         )
         return
