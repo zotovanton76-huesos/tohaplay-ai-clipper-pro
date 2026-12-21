@@ -95,6 +95,10 @@ def editing_preferences_menu(state):
             f"🎞 Количество роликов: {int(state.get('clip_count', 1))}",
             callback_data="edit:count"
         )],
+        [InlineKeyboardButton(
+            "🔗 Баннер: добавлен" if state.get("banner_url") else "🔗 Баннер: не задан",
+            callback_data="edit:banner"
+        )],
         [InlineKeyboardButton("✍️ Свои пожелания", callback_data="edit:custom")],
         [InlineKeyboardButton("✅ Продолжить", callback_data="edit:continue")],
     ])
@@ -109,9 +113,10 @@ async def show_editing_preferences(query, state):
         "🎨 Настрой монтаж перед отправкой ссылки.\n\n"
         f"Стиль: {style}\n"
         f"Субтитры: {subtitles}\n"
-        f"Количество роликов: {int(state.get('clip_count', 1))}"
+        f"Количество роликов: {int(state.get('clip_count', 1))}\n"
+        f"Баннер: {'добавлен' if state.get('banner_url') else 'не задан'}"
         f"{custom_line}\n\n"
-        "Выбери стиль, субтитры и количество роликов. "
+        "Выбери стиль, субтитры, количество роликов и при необходимости добавь ссылку на баннер. "
         "Кнопка «Свои пожелания» позволит написать задачу обычными словами.",
         reply_markup=editing_preferences_menu(state),
     )
@@ -140,7 +145,7 @@ async def edit_preferences_callback(update: Update, context: ContextTypes.DEFAUL
     user_id = query.from_user.id
     state = USER_STATE.get(user_id)
 
-    if not state or state.get("step") not in ("edit_preferences", "custom_edit", "count_edit"):
+    if not state or state.get("step") not in ("edit_preferences", "custom_edit", "count_edit", "banner_edit"):
         await query.edit_message_text("Сессия настроек устарела. Напиши /start и выбери обработчик заново.")
         return
 
@@ -164,6 +169,15 @@ async def edit_preferences_callback(update: Update, context: ContextTypes.DEFAUL
         await query.edit_message_text(
             "🎞 Сколько разных роликов сделать из одной ссылки?\n"
             "Напиши число от 1 до 10."
+        )
+        return
+
+    if action == "edit:banner":
+        state["step"] = "banner_edit"
+        await query.edit_message_text(
+            "🔗 Отправь прямую ссылку на изображение баннера (PNG, JPG, GIF или WEBP).\\n"
+            "Я вставлю его в каждый ролик с учётом указаний кампании Prime Oracles.\\n\\n"
+            "Чтобы убрать ранее добавленный баннер, отправь 0."
         )
         return
 
@@ -399,7 +413,7 @@ async def _process_and_send(update, user_id, state, worker_id, source_id):
                 )
 
             previous_ranges = await asyncio.to_thread(get_completed_ranges, source_id)
-            clips = await asyncio.to_thread(create_clips, source_url, brief, job_id, campaign_text, subtitle_language, style, subtitles_enabled, clip_count, previous_ranges)
+            clips = await asyncio.to_thread(create_clips, source_url, brief, job_id, campaign_text, subtitle_language, style, subtitles_enabled, clip_count, previous_ranges, state.get("banner_url"))
             await update.message.reply_text(f"🎞 Найдено новых фрагментов: {len(clips)} из {clip_count}. Отправляю по очереди.")
             for clip_number, (output, selection) in enumerate(clips, start=1):
                 if is_youtube_worker:
@@ -463,6 +477,26 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not state:
         await update.message.reply_text("Напиши /start и отправь ссылку на Prime Oracles.")
+        return
+
+    if state["step"] == "banner_edit":
+        if message_text.lower() in ("0", "нет", "убрать", "отключить"):
+            state.pop("banner_url", None)
+            state["step"] = "edit_preferences"
+            await update.message.reply_text(
+                "✅ Баннер отключён. Видео будут создаваться без него.",
+                reply_markup=editing_preferences_menu(state),
+            )
+            return
+        if not is_valid_url(message_text):
+            await update.message.reply_text("Пришли прямую ссылку на изображение с http:// или https://.")
+            return
+        state["banner_url"] = message_text
+        state["step"] = "edit_preferences"
+        await update.message.reply_text(
+            "✅ Ссылка на баннер сохранена. Он будет добавлен в каждый ролик.",
+            reply_markup=editing_preferences_menu(state),
+        )
         return
 
     if state["step"] == "count_edit":
@@ -603,7 +637,7 @@ def main():
     application.add_handler(CommandHandler("youtube_connect", youtube_connect))
     application.add_handler(CommandHandler("youtube_status", youtube_status))
     application.add_handler(CallbackQueryHandler(choose_worker, pattern=r"^(worker:[123]|workers:refresh)$"))
-    application.add_handler(CallbackQueryHandler(edit_preferences_callback, pattern=r"^edit:(style:(dynamic|effects|cinematic|clean)|subtitles|count|custom|continue)$"))
+    application.add_handler(CallbackQueryHandler(edit_preferences_callback, pattern=r"^edit:(style:(dynamic|effects|cinematic|clean)|subtitles|count|banner|custom|continue)$"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     start_oauth_callback_server()
     logger.info("TohaPlay AI Clipper PRO started")
