@@ -1,31 +1,55 @@
 import subprocess
 from pathlib import Path
+from urllib.parse import urlparse
 
 import gdown
+import yt_dlp
 
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
 MAX_CAMPAIGN_VIDEO_BYTES = 250 * 1024 * 1024
 
 
-def download_campaign_video(folder_url, job_dir):
-    """Download the public Google Drive folder and select its campaign video."""
+def download_campaign_video(asset_url, job_dir, campaign_text=""):
+    """Download a campaign asset from a public Drive folder/file or a YouTube URL."""
     job_dir = Path(job_dir)
     folder = job_dir / "campaign_materials"
     folder.mkdir(parents=True, exist_ok=True)
+    url = str(asset_url).strip()
+    host = (urlparse(url).hostname or "").lower()
+    candidates = []
 
-    try:
-        downloaded = gdown.download_folder(
-            url=str(folder_url).strip(),
-            output=str(folder),
-            quiet=True,
-            use_cookies=False,
-            remaining_ok=True,
-        )
-    except Exception as exc:
-        raise RuntimeError(
-            "Не удалось открыть папку Google Drive. Проверь доступ «Все, у кого есть ссылка — Читатель»."
-        ) from exc
+    if host in ("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be"):
+        options = {
+            "outtmpl": str(folder / "campaign_ad.%(ext)s"),
+            "format": "best[ext=mp4]/best",
+            "merge_output_format": "mp4",
+            "noplaylist": True, "quiet": True, "no_warnings": True,
+            "max_filesize": MAX_CAMPAIGN_VIDEO_BYTES,
+        }
+        try:
+            with yt_dlp.YoutubeDL(options) as downloader:
+                downloader.download([url])
+        except Exception as exc:
+            raise RuntimeError("Не удалось скачать рекламное видео с YouTube. Проверь доступность ссылки.") from exc
+    else:
+        try:
+            # Public Drive folders are downloaded as a batch; direct file URLs
+            # are also supported by gdown.
+            if "drive.google.com/drive/folders/" in url or "drive.google.com/drive/u/" in url:
+                gdown.download_folder(
+                    url=url, output=str(folder), quiet=True,
+                    use_cookies=False, remaining_ok=True,
+                )
+            elif "drive.google.com" in host:
+                target = folder / "campaign_ad"
+                gdown.download(url=url, output=str(target), quiet=True, fuzzy=True)
+            else:
+                raise RuntimeError("Поддерживаются публичные ссылки Google Drive и YouTube.")
+        except Exception as exc:
+            raise RuntimeError(
+                "Не удалось скачать рекламный материал. Для Google Drive включи доступ «Все, у кого есть ссылка — Читатель»."
+            ) from exc
 
     candidates = []
     for path in folder.rglob("*"):
@@ -69,13 +93,13 @@ def _duration(path):
     return value
 
 
-def insert_campaign_video(main_video, ad_video):
-    """Pause the CS clip at its midpoint and play the complete campaign video."""
+def insert_campaign_video(main_video, ad_video, campaign_text=""):
+    """Insert the complete campaign video at the campaign-required mid-roll point."""
     main_video = Path(main_video)
     ad_video = Path(ad_video)
     main_duration = _duration(main_video)
     ad_duration = _duration(ad_video)
-    insert_at = main_duration / 2.0
+    # Prime Oracles banner/video tasks commonly require a mid-roll. Keep the\n    # complete supplied creative and pause the source footage while it plays.\n    insert_at = main_duration / 2.0
     temp = main_video.with_name(main_video.stem + "_with_campaign_ad.mp4")
 
     main_has_audio = _has_audio(main_video)
