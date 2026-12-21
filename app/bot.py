@@ -175,8 +175,8 @@ async def edit_preferences_callback(update: Update, context: ContextTypes.DEFAUL
     if action == "edit:banner":
         state["step"] = "banner_edit"
         await query.edit_message_text(
-            "🔗 Отправь прямую ссылку на изображение баннера (PNG, JPG, GIF или WEBP).\\n"
-            "Я вставлю его в каждый ролик с учётом указаний кампании Prime Oracles.\\n\\n"
+            "🔗 Отправь прямую ссылку на изображение баннера (PNG, JPG, GIF или WEBP).\n"
+            "Я вставлю его в каждый ролик с учётом указаний кампании Prime Oracles.\n\n"
             "Чтобы убрать ранее добавленный баннер, отправь 0."
         )
         return
