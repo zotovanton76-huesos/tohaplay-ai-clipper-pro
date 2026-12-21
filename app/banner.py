@@ -31,9 +31,9 @@ def download_banner(url, job_dir):
     if len(data) > MAX_BANNER_BYTES:
         raise ValueError("Файл баннера больше 10 МБ. Используй изображение меньшего размера.")
 
-    if data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
         suffix = ".png"
-    elif data.startswith(b"\\xff\\xd8\\xff"):
+    elif data.startswith(b"\xff\xd8\xff"):
         suffix = ".jpg"
     elif data[:6] in (b"GIF87a", b"GIF89a"):
         suffix = ".gif"
