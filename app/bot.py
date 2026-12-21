@@ -96,7 +96,7 @@ def editing_preferences_menu(state):
             callback_data="edit:count"
         )],
         [InlineKeyboardButton(
-            "🔗 Баннер: добавлен" if state.get("banner_url") else "🔗 Баннер: не задан",
+            "🎬 Видео XGOD: добавлено" if state.get("banner_url") else "🎬 Видео XGOD: не задан",
             callback_data="edit:banner"
         )],
         [InlineKeyboardButton("✍️ Свои пожелания", callback_data="edit:custom")],
@@ -114,9 +114,9 @@ async def show_editing_preferences(query, state):
         f"Стиль: {style}\n"
         f"Субтитры: {subtitles}\n"
         f"Количество роликов: {int(state.get('clip_count', 1))}\n"
-        f"Баннер: {'добавлен' if state.get('banner_url') else 'не задан'}"
+        f"Видео XGOD: {'добавлено' if state.get('banner_url') else 'не задан'}"
         f"{custom_line}\n\n"
-        "Выбери стиль, субтитры, количество роликов и при необходимости добавь ссылку на баннер. "
+        "Выбери стиль, субтитры, количество роликов и при необходимости добавь ссылку на папку с рекламным видео XGOD. "
         "Кнопка «Свои пожелания» позволит написать задачу обычными словами.",
         reply_markup=editing_preferences_menu(state),
     )
@@ -175,9 +175,9 @@ async def edit_preferences_callback(update: Update, context: ContextTypes.DEFAUL
     if action == "edit:banner":
         state["step"] = "banner_edit"
         await query.edit_message_text(
-            "🔗 Отправь прямую ссылку на изображение баннера (PNG, JPG, GIF или WEBP).\n"
-            "Я вставлю его в каждый ролик с учётом указаний кампании Prime Oracles.\n\n"
-            "Чтобы убрать ранее добавленный баннер, отправь 0."
+            "🎬 Отправь ссылку на общедоступную папку Google Drive с рекламным видео XGOD.\n"
+            "Бот скачает видео из папки и вставит его полностью в каждый ролик: основной клип остановится, затем проиграется реклама, после неё клип продолжится.\n\n"
+            "Доступ к папке: «Все, у кого есть ссылка — Читатель». Чтобы убрать ссылку, отправь 0."
         )
         return
 
@@ -354,12 +354,10 @@ async def _process_and_send(update, user_id, state, worker_id, source_id):
         subtitle_language = "ru"
     else:
         brief = (
-            "Самостоятельно выполни требования кампании Prime Oracles. "
-            "Не запрашивай у пользователя дополнительное описание. "
-            "Выбери наиболее подходящий фрагмент исходника и подготовь вертикальный ролик."
+            "Создай вертикальный ролик строго по теме Counter-Strike. Выбирай зрелищный, понятный момент для русскоязычной аудитории до 35 лет. Не используй сцены жестокости, политику, религию, оскорбления, унижения, сексуальный или вульгарный контент и ненормативную лексику. Не выдумывай события. Выполни все остальные требования кампании Prime Oracles."
         )
         platform = "TikTok" if "tiktok" in campaign_text.lower() else "YouTube Shorts"
-        subtitle_language = "original"
+        subtitle_language = "ru"
 
     style = state.get("editing_style", "dynamic")
     subtitles_enabled = bool(state.get("subtitles", True))
@@ -425,7 +423,7 @@ async def _process_and_send(update, user_id, state, worker_id, source_id):
                     caption = (f"🤖 Бот №{worker_id} | Ролик {clip_number}/{len(clips)}\n"
                                f"Название: {selection['title']}\n"
                                f"Фрагмент: {selection['start_seconds']}–{selection['end_seconds']} сек.\n"
-                               f"Почему выбран: {selection['reason']}")
+                               f"Почему выбран: {selection['reason']}\n#Xgod #xgodclub #dosia #CounterStrike")
                     telegram_video = output
                     if output.stat().st_size > 49 * 1024 * 1024:
                         telegram_video = await asyncio.to_thread(compress_video_for_telegram, output)
@@ -484,17 +482,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             state.pop("banner_url", None)
             state["step"] = "edit_preferences"
             await update.message.reply_text(
-                "✅ Баннер отключён. Видео будут создаваться без него.",
+                "✅ Рекламная вставка отключена. Видео будут создаваться без неё.",
                 reply_markup=editing_preferences_menu(state),
             )
             return
         if not is_valid_url(message_text):
-            await update.message.reply_text("Пришли прямую ссылку на изображение с http:// или https://.")
+            await update.message.reply_text("Пришли ссылку на папку Google Drive с http:// или https://.")
             return
         state["banner_url"] = message_text
         state["step"] = "edit_preferences"
         await update.message.reply_text(
-            "✅ Ссылка на баннер сохранена. Он будет добавлен в каждый ролик.",
+            "✅ Ссылка на папку XGOD сохранена. Полная рекламная видеовставка будет добавлена в каждый ролик.",
             reply_markup=editing_preferences_menu(state),
         )
         return
