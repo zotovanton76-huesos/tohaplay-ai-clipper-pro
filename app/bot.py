@@ -603,7 +603,7 @@ def main():
     application.add_handler(CommandHandler("youtube_connect", youtube_connect))
     application.add_handler(CommandHandler("youtube_status", youtube_status))
     application.add_handler(CallbackQueryHandler(choose_worker, pattern=r"^(worker:[123]|workers:refresh)$"))
-    application.add_handler(CallbackQueryHandler(edit_preferences_callback, pattern=r"^edit:(style:(dynamic|effects|cinematic|clean)|subtitles|custom|continue)$"))
+    application.add_handler(CallbackQueryHandler(edit_preferences_callback, pattern=r"^edit:(style:(dynamic|effects|cinematic|clean)|subtitles|count|custom|continue)$"))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     start_oauth_callback_server()
     logger.info("TohaPlay AI Clipper PRO started")
