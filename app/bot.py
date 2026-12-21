@@ -423,7 +423,7 @@ async def _process_and_send(update, user_id, state, worker_id, source_id):
                     caption = (f"🤖 Бот №{worker_id} | Ролик {clip_number}/{len(clips)}\n"
                                f"Название: {selection['title']}\n"
                                f"Фрагмент: {selection['start_seconds']}–{selection['end_seconds']} сек.\n"
-                               f"Почему выбран: {selection['reason']}\n#Xgod #xgodclub #dosia #CounterStrike")
+                               f"Почему выбран: {selection['reason']}\n#Xgod #xgod.club #dosia #CounterStrike")
                     telegram_video = output
                     if output.stat().st_size > 49 * 1024 * 1024:
                         telegram_video = await asyncio.to_thread(compress_video_for_telegram, output)
