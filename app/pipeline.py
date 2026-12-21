@@ -787,7 +787,7 @@ def create_clips(source_url, brief, job_id, campaign_text="", subtitle_language=
     job_dir = Path(settings.work_dir) / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     video = download_source(source_url, job_dir)
-    campaign_video_path = download_campaign_video(banner_url, job_dir) if banner_url else None
+    campaign_video_path = download_campaign_video(banner_url, job_dir, campaign_text) if banner_url else None
     logger = logging.getLogger(__name__)
     duration = get_video_duration(video)
     source_minutes = duration / 60.0
