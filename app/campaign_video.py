@@ -42,7 +42,7 @@ def download_campaign_video(asset_url, job_dir, campaign_text=""):
                     use_cookies=False, remaining_ok=True,
                 )
             elif "drive.google.com" in host:
-                target = folder / "campaign_ad"
+                target = folder / "campaign_ad.mp4"
                 gdown.download(url=url, output=str(target), quiet=True, fuzzy=True)
             else:
                 raise RuntimeError("Поддерживаются публичные ссылки Google Drive и YouTube.")
@@ -99,7 +99,7 @@ def insert_campaign_video(main_video, ad_video, campaign_text=""):
     ad_video = Path(ad_video)
     main_duration = _duration(main_video)
     ad_duration = _duration(ad_video)
-    # Default to a mid-roll for the short-form campaign clips. The source video\n    # is split around the full creative, so its picture and sound pause during it.\n    insert_at = main_duration / 2.0
+    # Default to a mid-roll for short-form campaign clips.\n    # The source picture and sound pause while the complete creative plays.\n    insert_at = main_duration / 2.0
     temp = main_video.with_name(main_video.stem + "_with_campaign_ad.mp4")
 
     main_has_audio = _has_audio(main_video)
